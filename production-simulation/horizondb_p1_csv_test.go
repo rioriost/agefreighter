@@ -355,14 +355,17 @@ func runHorizonDBP1(t *testing.T, targetMajor int, source string) {
 				p1DatabaseFailure(t, "independent canonical verification", err)
 			}
 			want := expected[c.digest]
-			comparison, err := rangedigest.Compare(want, actual)
+			comparison, err := compareP1Target(gremlin, want, actual)
 			writeTinyJSON(t, filepath.Join(a.Output, c.name+"-verification.json"), map[string]any{
 				"jobId": id, "mode": c.name, "committedRows": stored.CommittedRows, "generation": stored.GraphGenerationID,
 				"startedAtUtc": start, "completedAtUtc": time.Now().UTC(), "postgresql": pg, "age": age,
 				"expected": want, "actual": actual, "comparison": comparison,
 			})
-			if err != nil || actual.RecordCount != c.finalRows {
-				t.Fatal("independent P1 canonical comparison failed")
+			if err != nil {
+				t.Fatalf("independent P1 canonical comparison failed: %v", err)
+			}
+			if actual.RecordCount != c.finalRows {
+				t.Fatalf("independent P1 target count %d differs from %d", actual.RecordCount, c.finalRows)
 			}
 		}) || !executed {
 			t.Fatal("P1 pilot requires all five cases, in order, without skips or failed prerequisites")
@@ -375,6 +378,13 @@ func runHorizonDBP1(t *testing.T, targetMajor int, source string) {
 		verifySource()
 	}
 	requireMetricsSince = startedCases
+}
+
+func compareP1Target(gremlin bool, expected, actual rangedigest.Manifest) (rangedigest.Comparison, error) {
+	if gremlin {
+		return rangedigest.CompareGremlinTarget(expected, actual)
+	}
+	return rangedigest.Compare(expected, actual)
 }
 
 func prepareP1CSV(t *testing.T, ctx context.Context, fixtureDir, output string) (map[string]string, map[string]rangedigest.Manifest, map[string]portable.Manifest) {
@@ -943,6 +953,37 @@ func TestHorizonDBP1AdmissionScope(t *testing.T) {
 			tt.change(&bad)
 			if err := bad.validate(now, p1RunTime+time.Hour, 17); err == nil {
 				t.Fatal("accepted out-of-scope P1 admission")
+			}
+		})
+	}
+}
+
+func TestHorizonDBP1TargetComparison(t *testing.T) {
+	for _, tt := range []struct {
+		name, version string
+		gremlin       bool
+	}{
+		{"ordinary", rangedigest.CanonicalVersion, false},
+		{"gremlin", rangedigest.GremlinCanonicalVersion, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			expected := rangedigest.Manifest{
+				Version: rangedigest.ManifestVersion, CanonicalVersion: tt.version,
+				Source: "fixture", FixtureRoot: strings.Repeat("a", 64),
+				RangeRows: 100_000, RecordCount: 1, RootSHA256: strings.Repeat("b", 64),
+				Leaves: []rangedigest.Leaf{{Kind: "v", Name: "Person", StartKey: 1, EndKey: 1, Rows: 1, SHA256: strings.Repeat("c", 64)}},
+			}
+			actual := expected
+			actual.Source = "apache-age"
+			result, err := compareP1Target(tt.gremlin, expected, actual)
+			if err != nil || result.Status != "pass" {
+				t.Fatalf("matching target was rejected: %v", err)
+			}
+			actual.Leaves = append([]rangedigest.Leaf(nil), expected.Leaves...)
+			actual.Leaves[0].SHA256 = strings.Repeat("d", 64)
+			result, err = compareP1Target(tt.gremlin, expected, actual)
+			if err == nil || result.Mismatch != "leaf 0 (v/Person range 0)" {
+				t.Fatalf("target leaf mismatch was not detected: %+v, %v", result, err)
 			}
 		})
 	}

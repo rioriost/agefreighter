@@ -1074,6 +1074,55 @@ with empty containers and caps item write attempts, including SDK retries,
 at 1,800/s, without increasing provisioned throughput or changing the
 fixtures, RU budgets, or five-minute stop rule.
 
+The paced NoSQL → PG17 retry `r20261121p1cosmospg17b` at `85fbc9f`
+seeded all 5,712,000 documents without observed 429s (59,714,991.44 RU
+for the base; under 598,000 RU for each delta). It passed all five modes
+on PG17/AGE 1.8.0 with unchanged source identity/ETag digests and exact
+destination counts and canonical roots. An actual SIGKILL at 1,400,842
+durable rows resumed the same job and graph generation. Case times in
+mode order were 3,014.4s, 3,183.3s, 471.5s, 560.7s, and 3,115.2s.
+The private archive passed SHA-256 readback
+(`51ec129d96748dd24953c9411c98392f516e7939c36f2bfa086b8e14f08b805f`).
+The independent guard retained snapshot `afhs-20261118-0e99b21ec27bed52`;
+the exact group and both temporary metrics roles were verified absent
+by `2026-11-21T11:31:00Z`. P1 is at **45/60**.
+
+The NoSQL → PG18 run `r20261121p1cosmospg18` also seeded all 5,712,000
+documents without observed 429s. Subscription governance automation
+deallocated the worker at `2026-11-21T15:45Z`, before its `19:31Z` lease
+deadline. Four cases had completed independent target verification;
+the last observation recorded 3,190,087 durable rows on the resumed load.
+The run did not prove a complete recovery or final source invariance and
+counts as no P1 passes. Without restarting the worker, the independent
+guard retained the partial disk as private snapshot
+`afhs-20261118-36efd78762c3ff50` and retired the group and both temporary
+metrics roles by `2026-11-21T16:32:45Z`. Neither Gremlin lane started.
+The operator confirmed the stop is automatic cost control and permits
+normal starts. The retry uses a distinct run and fresh lease without
+changing shutdown settings or relaxing the guard. Use the interrupted
+worker's verified credential expiry only as retry preflight evidence;
+the new worker must obtain its own token covering the fresh lease.
+
+The fresh NoSQL → PG18 retry `r20261121p1cosmospg18b` at `85fbc9f`
+seeded all 5,712,000 documents without observed 429s and passed all five
+modes on PG18/AGE 1.8.0. It verified unchanged source identity/ETag
+digests and the same destination counts and canonical roots as PG17.
+An actual SIGKILL at 1,400,659 durable rows resumed the same job and
+graph generation. Case times in mode order were 2,560.3s, 2,544.6s,
+308.3s, 314.1s, and 2,673.2s. The private archive passed SHA-256
+readback (`d4eb1989a74dcfe2f03a1609672491f45dce128cfd45b129d586d95a941630cb`).
+The independent guard retained private snapshot `afhs-20261118-505a41db9cc070f6`;
+the exact group and both temporary metrics roles were verified absent
+by `2026-11-22T06:05:04Z`. P1 is at **50/60**. The fresh worker token
+covered the lease; timed credential renewal is still unverified.
+
+The first Gremlin → PG17 lane reached target `create` verification, but
+P1 dispatched the ordinary comparator for two partition-aware manifests.
+The comparator rejected the canonical version before comparing leaves or
+roots. No case is counted. P1 now selects the existing Gremlin target
+comparator, as P0 does, without changing the expected partition-aware
+roots, identity checks, or count requirements.
+
 For the CSV pilot, bind `writerReadyAtUtc` in the admission receipt to the
 fresh ARM-verified writer. Before starting any case, require live CPU and
 storage samples from that allocation. The worker's separate system identity
