@@ -33,8 +33,6 @@ const (
 	p1MetricAttempt    = 14 * time.Second
 )
 
-var errP1MetricTimeout = errors.New("HorizonDB metrics request timed out")
-
 var p1WriterMetrics = []string{
 	"CpuUtilization", "StorageUsed", "PageReadIops", "PageReadThroughput",
 	"WALWriteIops", "WALWriteThroughput", "CommitLatency", "WriteLatency",
@@ -135,11 +133,7 @@ func readP1Metrics(ctx context.Context, client *http.Client, identity *azidentit
 	req.Header.Set("Authorization", "Bearer "+token.Token)
 	result, err := client.Do(req)
 	if err != nil {
-		var timeout net.Error
-		if errors.As(err, &timeout) && timeout.Timeout() {
-			return nil, errP1MetricTimeout
-		}
-		return nil, errors.New("HorizonDB metrics request did not complete")
+		return nil, fmt.Errorf("HorizonDB metrics request did not complete: %w", err)
 	}
 	defer result.Body.Close()
 	if result.StatusCode != http.StatusOK {
@@ -149,6 +143,16 @@ func readP1Metrics(ctx context.Context, client *http.Client, identity *azidentit
 		a.WriterReadyAt.Truncate(time.Minute).Add(time.Minute), time.Now().UTC())
 }
 
+func retryableP1MetricRead(err error) bool {
+	var transport *url.Error
+	if !errors.As(err, &transport) || errors.Is(transport, context.Canceled) {
+		return false
+	}
+	return transport.Timeout() || errors.Is(transport, io.EOF) || errors.Is(transport, io.ErrUnexpectedEOF) ||
+		errors.Is(transport, syscall.ECONNRESET) || errors.Is(transport, syscall.ECONNABORTED) ||
+		errors.Is(transport, syscall.EPIPE)
+}
+
 func readP1MetricsWithRetry(ctx context.Context, read func(context.Context) (map[string]p1Metric, error)) (map[string]p1Metric, bool, error) {
 	attempt := func() (map[string]p1Metric, error) {
 		probe, cancel := context.WithTimeout(ctx, p1MetricAttempt)
@@ -156,12 +160,12 @@ func readP1MetricsWithRetry(ctx context.Context, read func(context.Context) (map
 		return read(probe)
 	}
 	metrics, err := attempt()
-	if !errors.Is(err, errP1MetricTimeout) || ctx.Err() != nil {
+	if !retryableP1MetricRead(err) || ctx.Err() != nil {
 		return metrics, false, err
 	}
-	metrics, err = attempt()
-	if err != nil {
-		return nil, true, fmt.Errorf("HorizonDB metrics retry after timeout: %w", err)
+	metrics, retryErr := attempt()
+	if retryErr != nil {
+		return nil, true, fmt.Errorf("HorizonDB metrics transport retry failed: %w", errors.Join(err, retryErr))
 	}
 	return metrics, true, nil
 }
@@ -358,17 +362,25 @@ func startP1Telemetry(t *testing.T, ctx context.Context, cancelPilot context.Can
 	}
 }
 
-func TestHorizonDBP1WriterMetricTimeoutRetry(t *testing.T) {
+func TestHorizonDBP1WriterMetricTransportRetry(t *testing.T) {
+	timeout := &url.Error{Op: "Get", Err: context.DeadlineExceeded}
+	reset := &url.Error{Op: "Get", Err: &net.OpError{Op: "read", Net: "tcp", Err: syscall.ECONNRESET}}
+	eof := &url.Error{Op: "Get", Err: io.EOF}
+	dns := &url.Error{Op: "Get", Err: &net.DNSError{IsNotFound: true}}
 	forbidden := errors.New("HorizonDB metrics unavailable (HTTP 403)")
 	for _, tt := range []struct {
 		name                string
 		first, second, want error
 		cancel, retry       bool
 	}{
-		{name: "timeout then fresh read", first: errP1MetricTimeout, retry: true},
-		{name: "persistent timeout", first: errP1MetricTimeout, second: errP1MetricTimeout, want: errP1MetricTimeout, retry: true},
+		{name: "timeout then fresh read", first: timeout, retry: true},
+		{name: "connection reset then fresh read", first: reset, retry: true},
+		{name: "transport EOF then fresh read", first: eof, retry: true},
+		{name: "persistent connection failure", first: reset, second: eof, want: eof, retry: true},
 		{name: "authorization failure", first: forbidden, want: forbidden},
-		{name: "parent canceled", first: errP1MetricTimeout, want: errP1MetricTimeout, cancel: true},
+		{name: "permanent DNS failure", first: dns, want: dns},
+		{name: "EOF outside HTTP transport", first: io.EOF, want: io.EOF},
+		{name: "parent canceled", first: timeout, want: timeout, cancel: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
@@ -382,10 +394,17 @@ func TestHorizonDBP1WriterMetricTimeoutRetry(t *testing.T) {
 					}
 					return nil, tt.first
 				}
-				return map[string]p1Metric{"CpuUtilization": {Maximum: 42}}, tt.second
+				if tt.second != nil {
+					return nil, tt.second
+				}
+				return map[string]p1Metric{"CpuUtilization": {Maximum: 42}}, nil
 			})
-			if retried != tt.retry || calls > 2 || !errors.Is(err, tt.want) ||
-				(err == nil && (calls != 2 || metrics["CpuUtilization"].Maximum != 42)) ||
+			wantCalls := 1
+			if tt.retry {
+				wantCalls = 2
+			}
+			if retried != tt.retry || calls != wantCalls || !errors.Is(err, tt.want) ||
+				(err == nil && metrics["CpuUtilization"].Maximum != 42) ||
 				(err != nil && metrics != nil) {
 				t.Fatalf("unexpected metrics retry outcome: calls=%d retried=%t err=%v", calls, retried, err)
 			}

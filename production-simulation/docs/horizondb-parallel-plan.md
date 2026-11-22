@@ -1123,6 +1123,29 @@ roots. No case is counted. P1 now selects the existing Gremlin target
 comparator, as P0 does, without changing the expected partition-aware
 roots, identity checks, or count requirements.
 
+The corrected Gremlin → PG17 retry `r20261121p1gremlinpg17b` at `5441278`
+passed all five modes on PG17/AGE 1.8.0, including exact partition-aware
+target roots and unchanged source identity/ETag digests. An actual SIGKILL
+at 1,400,401 durable rows resumed the same job and graph generation. Case
+times in mode order were 3,446.5s, 3,565.2s, 512.8s, 628.2s, and 3,561.9s.
+Seeding used 76,315,350.35 RU for the base and under 764,000 RU for each
+delta, with no observed 429s. The guard retained private snapshot
+`afhs-20261118-38fdc2f8b3014a15`, and the disposable group and both
+metrics roles were verified absent by `2026-11-22T15:33:48Z`. P1 is
+at **55/60**.
+
+The first Gremlin → PG18 worker was deallocated by cost automation before
+seeding. A normal start under the unchanged lease and shutdown policy
+allowed the seed to finish without observed 429s. During `create`, a
+HorizonDB metrics HTTP transport error stopped the run; the final progress
+sample reported 2,106,787 durable rows. The previous harness did not
+preserve the underlying transport cause, and no case counted. The guard
+retained private snapshot `afhs-20261118-f4965d14efd804b2` and verified
+the group and both metrics roles absent by `2026-11-22T18:30:03Z`. Allow
+one bounded retry for recognized transient connection failures or timeouts;
+authorization, invalid or stale metrics, and persistent errors still stop
+the run. The retry must return fresh metrics from the same writer.
+
 For the CSV pilot, bind `writerReadyAtUtc` in the admission receipt to the
 fresh ARM-verified writer. Before starting any case, require live CPU and
 storage samples from that allocation. The worker's separate system identity
