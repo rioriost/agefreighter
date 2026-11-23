@@ -1,7 +1,7 @@
 # HorizonDB qualification and parallel execution plan
 
-Prepared 2026-11-18. **P0 passed all 60 cases across all 12 routes.
-P1–P3 have not run; their technical and cost promotion gates remain mandatory.**
+Prepared 2026-11-18. **Tiny passed all 12 routes. P0 and P1 each passed
+all 60 cases across the same 12 routes. P2 and P3 have not run.**
 After successful tiny qualification and publication of 2.4.2, the user
 approved all four larger phases on 2026-11-18. Existing tiny HorizonDB clusters
 may be reused, or deleted if replacing them with new clusters is preferable.
@@ -16,6 +16,37 @@ is documented here; the historical Flexible Server result is not HorizonDB
 evidence.
 
 ## Current execution status
+
+### November 23: all P1 cases passed
+
+All six source configurations passed `create`, `replace`, `append`, `upsert`,
+and `resume` against both HorizonDB PostgreSQL majors with AGE 1.8.0.
+Each route used 1,600,000 vertices and 4,000,000 edges, with 5,656,000
+final rows for the delta cases and 5,600,000 for the other cases. The
+independent target roots matched for every mode, using the separate
+partition-aware oracle for Gremlin backing documents. All 12 recovery cases
+resumed the same job and graph generation after actual SIGKILL. Failed
+attempts do not count. The passing live candidates were:
+
+| Source | PG17 (5/5) | PG18 (5/5) |
+|---|---|---|
+| CSV | `6a6f8b3` | `f7cc3da` |
+| PostgreSQL 17.6 | `c4395f7` | `08a153c` |
+| Neo4j 4.4.48 | `704148a` | `b4e87d2` |
+| Neo4j 5.26.30 | `1cfc57c` | `1cfc57c` |
+| Cosmos NoSQL | `85fbc9f` | `85fbc9f` |
+| Gremlin backing documents | `5441278` | `60eb40d` |
+
+All 12 passing leases retained private evidence and verified scoped
+retirement. The last cleanup completed at `2026-11-23T00:14:05Z`.
+At `00:14:46Z`, Cost Management reported **USD 450.08** subscription MTD.
+The largest successful-lane admission forecast was **USD 2,822.26**
+including reserves, below the USD 3,750 ceiling. Neither amount is a
+final bill or a P1-only charge.
+
+This closes P1 migration correctness, not timed credential renewal,
+four-lane concurrent capacity, or P2/P3 promotion. P2 and P3 were not
+started.
 
 ### November 19: all P0 cases passed
 
@@ -1146,6 +1177,24 @@ one bounded retry for recognized transient connection failures or timeouts;
 authorization, invalid or stale metrics, and persistent errors still stop
 the run. The retry must return fresh metrics from the same writer.
 
+The fresh Gremlin → PG18 retry `r20261121p1gremlinpg18b` at `60eb40d`
+passed all five modes on PG18/AGE 1.8.0. The source identity/ETag digests
+were unchanged and all target roots matched the corrected PG17 route.
+The actual SIGKILL preserved 1,400,259 durable rows; the same job and graph
+generation resumed to 5,600,000. Case times in mode order were 3,581.7s,
+3,492.1s, 352.0s, 352.2s, and 3,642.8s. The seed contained 5,712,000
+documents, used 76,315,350.35 RU for the base and under 764,000 RU per
+delta, and recorded no 429s. The five loader cases together recorded
+590,451.80 RU and zero 429s. The worker's fresh credential covered
+the lease; timed renewal was not demonstrated.
+
+The archive passed private SHA-256 readback
+(`35657909fda7ee44e1b4f99a4dbae2617ed40a9daf678db0f8a0cc2588919a2e`).
+The guard retained snapshot `afhs-20261118-9e62278b76b85908` with public
+access disabled and `DenyAll` network access. Both temporary metrics
+roles and the disposable group were verified absent by
+`2026-11-23T00:14:05Z`. This brought P1 to **60/60**.
+
 For the CSV pilot, bind `writerReadyAtUtc` in the admission receipt to the
 fresh ARM-verified writer. Before starting any case, require live CPU and
 storage samples from that allocation. The worker's separate system identity
@@ -1155,9 +1204,10 @@ Poll every 30 seconds; [HorizonDB platform metrics][horizon-metrics] use
 one-minute buckets, not 30-second granularity. Capture writer CPU, page and
 WAL I/O rates, commit and WAL-flush latency (microseconds), and storage.
 Allow null I/O buckets during idle, but require observed I/O and latency
-data during the pilot for a pass. A metrics transport timeout may be retried
-once within the 30-second collection interval (two attempts of at most 14
-seconds each). Missing or older-than-five-minute CPU or storage data, a
+data during the pilot for a pass. A metrics timeout or recognized transient
+connection failure may be retried once within the 30-second collection
+interval (two attempts of at most 14 seconds each). Missing or
+older-than-five-minute CPU or storage data, a
 failed collection, active swap, kernel OOM, loss of a fixture/evidence
 directory, or storage at 80% cancels the run. The writer
 storage threshold is 80% of a 128-GiB **pilot allowance**, not a claim about
