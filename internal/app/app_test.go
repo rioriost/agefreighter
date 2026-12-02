@@ -242,7 +242,12 @@ func TestLoadCSVIntegration(t *testing.T) {
 	if err != nil || optimizer.Command != "optimize" {
 		t.Fatalf("OptimizationReport(--apply-analyze) = %#v, %v", optimizer, err)
 	}
-	if after := manualAnalyzeCount(); after <= beforeRecommendationOnly {
+	after := manualAnalyzeCount()
+	for deadline := time.Now().Add(5 * time.Second); after <= beforeRecommendationOnly && time.Now().Before(deadline); {
+		time.Sleep(100 * time.Millisecond)
+		after = manualAnalyzeCount()
+	}
+	if after <= beforeRecommendationOnly {
 		t.Fatalf(
 			"explicit optimizer ANALYZE did not update graph label statistics: before=%d after=%d",
 			beforeRecommendationOnly,
