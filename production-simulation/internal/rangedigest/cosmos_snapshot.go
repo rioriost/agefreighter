@@ -126,7 +126,7 @@ func CosmosIdentitySnapshot(ctx context.Context, client cosmos.QueryClient, opts
 				<-prefetched
 			}
 		}()
-		for pager.More() || prefetched != nil {
+		for prefetched != nil || pager.More() {
 			if err := ctx.Err(); err != nil {
 				return err
 			}

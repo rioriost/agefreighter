@@ -41,13 +41,14 @@ const maxPrefetchAhead = 8
 // across an entire source, and caches container clients so repeated
 // mappings against the same container do not re-resolve them.
 type SDKQueryClient struct {
-	client     *azcosmos.Client
-	database   *azcosmos.DatabaseClient
-	mu         sync.Mutex
-	containers map[string]*azcosmos.ContainerClient
-	throttled  *int64
-	prefetch   map[sdkPrefetchKey]chan sdkPrefetchResult
-	activeWG   sync.WaitGroup
+	client          *azcosmos.Client
+	database        *azcosmos.DatabaseClient
+	mu              sync.Mutex
+	containers      map[string]*azcosmos.ContainerClient
+	throttled       *int64
+	prefetch        map[sdkPrefetchKey]chan sdkPrefetchResult
+	activeWG        sync.WaitGroup
+	queryItemsPager func(containerClient *azcosmos.ContainerClient, query string, options *azcosmos.QueryOptions) *runtime.Pager[azcosmos.QueryItemsResponse]
 }
 
 // NewSDKQueryClient builds a production QueryClient for the given account
@@ -174,7 +175,12 @@ func (client *SDKQueryClient) startPrefetch(
 				ResponseContinuationTokenLimitInKB: options.ContinuationTokenLimitKB,
 				ContinuationToken:                  &token,
 			}
-			pager := containerClient.NewQueryItemsPager(query, azcosmos.NewPartitionKey(), qOpts)
+			var pager *runtime.Pager[azcosmos.QueryItemsResponse]
+			if client.queryItemsPager != nil {
+				pager = client.queryItemsPager(containerClient, query, qOpts)
+			} else {
+				pager = containerClient.NewQueryItemsPager(query, azcosmos.NewPartitionKey(), qOpts)
+			}
 			response, err := pager.NextPage(ctx)
 			if err != nil {
 				curCh <- sdkPrefetchResult{err: err}

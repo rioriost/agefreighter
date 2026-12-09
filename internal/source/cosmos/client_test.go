@@ -187,3 +187,107 @@ func TestThrottlePolicyCountsOnly429(t *testing.T) {
 		t.Fatalf("throttled count after a 429 response = %d, want 1", got)
 	}
 }
+
+func TestSDKPrefetchKeyAndPagerPrefetch(t *testing.T) {
+	if _, ok := makePrefetchKey("c", "SELECT * FROM c", nil, QueryOptions{PageSizeHint: 1}, "tok"); ok {
+		t.Fatal("expected PageSizeHint <= 1 to reject prefetch key")
+	}
+	if _, ok := makePrefetchKey("c", "SELECT * FROM c", []Parameter{{Name: "@n", Value: 123}}, QueryOptions{PageSizeHint: 10}, "tok"); ok {
+		t.Fatal("expected non-string parameter to reject prefetch key")
+	}
+
+	opts := QueryOptions{PageSizeHint: 10, ContinuationTokenLimitKB: 8}
+	params := []Parameter{{Name: "@kind", Value: "person"}}
+	tok1 := "tok-1"
+	tok2 := "tok-2"
+	tok3 := "tok-3"
+
+	client := &SDKQueryClient{
+		queryItemsPager: func(_ *azcosmos.ContainerClient, _ string, qOpts *azcosmos.QueryOptions) *runtime.Pager[azcosmos.QueryItemsResponse] {
+			cur := ""
+			if qOpts != nil && qOpts.ContinuationToken != nil {
+				cur = *qOpts.ContinuationToken
+			}
+			return runtime.NewPager(runtime.PagingHandler[azcosmos.QueryItemsResponse]{
+				More: func(azcosmos.QueryItemsResponse) bool { return false },
+				Fetcher: func(context.Context, *azcosmos.QueryItemsResponse) (azcosmos.QueryItemsResponse, error) {
+					switch cur {
+					case tok1:
+						return azcosmos.QueryItemsResponse{
+							Response:          azcosmos.Response{RequestCharge: 1.5},
+							ContinuationToken: &tok2,
+							Items:             [][]byte{[]byte(`{"id":"p2"}`)},
+						}, nil
+					case tok2:
+						return azcosmos.QueryItemsResponse{
+							Response:          azcosmos.Response{RequestCharge: 2.0},
+							ContinuationToken: &tok3,
+							Items:             [][]byte{[]byte(`{"id":"p3"}`)},
+						}, nil
+					default:
+						return azcosmos.QueryItemsResponse{}, errors.New("stop prefetch")
+					}
+				},
+			})
+		},
+	}
+
+	if client.takePrefetch(sdkPrefetchKey{}) != nil {
+		t.Fatal("expected nil prefetch channel on empty map")
+	}
+
+	firstPager := &sdkPager{
+		pager: runtime.NewPager(runtime.PagingHandler[azcosmos.QueryItemsResponse]{
+			More: func(azcosmos.QueryItemsResponse) bool { return false },
+			Fetcher: func(context.Context, *azcosmos.QueryItemsResponse) (azcosmos.QueryItemsResponse, error) {
+				return azcosmos.QueryItemsResponse{
+					Response:          azcosmos.Response{RequestCharge: 1.0},
+					ContinuationToken: &tok1,
+					Items:             [][]byte{[]byte(`{"id":"p1"}`)},
+				}, nil
+			},
+		}),
+		client:     client,
+		container:  "people",
+		query:      "SELECT * FROM c WHERE c.kind = @kind",
+		parameters: params,
+		options:    opts,
+	}
+
+	page1, err := firstPager.NextPage(context.Background())
+	if err != nil || page1.ContinuationToken != tok1 {
+		t.Fatalf("first NextPage = %#v, %v", page1, err)
+	}
+	client.activeWG.Wait()
+
+	key1, ok := makePrefetchKey("people", "SELECT * FROM c WHERE c.kind = @kind", params, opts, tok1)
+	if !ok {
+		t.Fatal("expected valid prefetch key for tok1")
+	}
+	ch1 := client.takePrefetch(key1)
+	if ch1 == nil {
+		t.Fatal("expected prefetched channel for tok1")
+	}
+
+	secondPager := &sdkPager{
+		client:     client,
+		container:  "people",
+		query:      "SELECT * FROM c WHERE c.kind = @kind",
+		parameters: params,
+		options:    opts,
+		prefetched: ch1,
+	}
+	page2, err := secondPager.NextPage(context.Background())
+	if err != nil || page2.ContinuationToken != tok2 || len(page2.Items) != 1 {
+		t.Fatalf("second NextPage (from prefetch) = %#v, %v", page2, err)
+	}
+	client.activeWG.Wait()
+
+	blocked := make(chan sdkPrefetchResult)
+	cancelledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	cancelledPager := &sdkPager{prefetched: blocked}
+	if _, err := cancelledPager.NextPage(cancelledCtx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled NextPage error = %v, want context.Canceled", err)
+	}
+}
