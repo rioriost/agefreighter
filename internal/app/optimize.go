@@ -847,7 +847,10 @@ const requiredAGEIndexesSQL = `
 			  AND index_metadata.indislive
 			  AND NOT index_metadata.indisexclusion
 			  AND index_metadata.indimmediate
-			  AND NOT index_metadata.indnullsnotdistinct
+			  AND NOT COALESCE(
+					(pg_catalog.to_jsonb(index_metadata)->>'indnullsnotdistinct')::boolean,
+					false
+			  )
 			  AND access_method.amname = 'btree'
 			  AND index_metadata.indpred IS NULL
 			  AND index_metadata.indexprs IS NULL
@@ -926,7 +929,10 @@ func inspectRelationIndexes(
 				index_metadata.indisprimary::text,
 				index_metadata.indisexclusion::text,
 				index_metadata.indimmediate::text,
-				index_metadata.indnullsnotdistinct::text,
+				COALESCE(
+					(pg_catalog.to_jsonb(index_metadata)->>'indnullsnotdistinct')::boolean,
+					false
+				)::text,
 				index_metadata.indkey::text,
 				index_metadata.indclass::text,
 				index_metadata.indcollation::text,

@@ -631,7 +631,7 @@ func TestRequiredAGEIndexProbeIsTargetedAndUncapped(t *testing.T) {
 		"index_metadata.indislive",
 		"NOT index_metadata.indisexclusion",
 		"index_metadata.indimmediate",
-		"NOT index_metadata.indnullsnotdistinct",
+		"pg_catalog.to_jsonb(index_metadata)->>'indnullsnotdistinct'",
 		"access_method.amname = 'btree'",
 		"index_metadata.indpred IS NULL",
 		"index_metadata.indexprs IS NULL",
@@ -646,6 +646,78 @@ func TestRequiredAGEIndexProbeIsTargetedAndUncapped(t *testing.T) {
 	}
 	if strings.Contains(strings.ToUpper(requiredAGEIndexesSQL), "LIMIT") {
 		t.Fatal("targeted required-index query depends on a catalog display limit")
+	}
+}
+
+func TestOptimizerIndexCatalogIntegration(t *testing.T) {
+	dsn := os.Getenv("AGEFREIGHTER_AGE_TEST_DSN")
+	if dsn == "" {
+		t.Skip("set AGEFREIGHTER_AGE_TEST_DSN to run optimizer integration tests")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	conn, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, "CREATE TEMP TABLE optimizer_index_test (id bigint PRIMARY KEY, value bigint)"); err != nil {
+		t.Fatal(err)
+	}
+	var oid uint32
+	if err := tx.QueryRow(ctx, "SELECT 'optimizer_index_test'::regclass::oid").Scan(&oid); err != nil {
+		t.Fatal(err)
+	}
+	missing, err := inspectRequiredAGEIndexes(ctx, tx, oid, meta.VertexLabel)
+	if err != nil || len(missing) != 0 {
+		t.Fatalf("inspectRequiredAGEIndexes() = %v, %v", missing, err)
+	}
+	indexes, truncated, err := inspectRelationIndexes(ctx, tx, oid)
+	if err != nil || truncated || len(indexes) != 1 {
+		t.Fatalf("inspectRelationIndexes() = %v, %v, %v", indexes, truncated, err)
+	}
+
+	var version int
+	if err := tx.QueryRow(ctx, "SELECT current_setting('server_version_num')::integer").Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if version < 150000 {
+		return
+	}
+	if _, err := tx.Exec(ctx, `
+		CREATE UNIQUE INDEX optimizer_nulls_distinct ON optimizer_index_test (value);
+		CREATE UNIQUE INDEX optimizer_nulls_not_distinct ON optimizer_index_test (value) NULLS NOT DISTINCT
+	`); err != nil {
+		t.Fatal(err)
+	}
+	indexes, truncated, err = inspectRelationIndexes(ctx, tx, oid)
+	if err != nil || truncated || len(indexes) != 3 {
+		t.Fatalf("inspectRelationIndexes() = %v, %v, %v", indexes, truncated, err)
+	}
+	signatures := make(map[string]string)
+	for _, index := range indexes {
+		signatures[index.Name] = index.Signature
+	}
+	if signatures["optimizer_nulls_distinct"] == signatures["optimizer_nulls_not_distinct"] {
+		t.Fatal("indexes with different null semantics have the same signature")
+	}
+	if _, err := tx.Exec(ctx, `
+		CREATE TEMP TABLE optimizer_nnd_primary (id bigint NOT NULL);
+		CREATE UNIQUE INDEX optimizer_nnd_id ON optimizer_nnd_primary (id) NULLS NOT DISTINCT
+	`); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.QueryRow(ctx, "SELECT 'optimizer_nnd_primary'::regclass::oid").Scan(&oid); err != nil {
+		t.Fatal(err)
+	}
+	missing, err = inspectRequiredAGEIndexes(ctx, tx, oid, meta.VertexLabel)
+	if err != nil || !slices.Equal(missing, []string{"id"}) {
+		t.Fatalf("inspectRequiredAGEIndexes(NULLS NOT DISTINCT) = %v, %v", missing, err)
 	}
 }
 
