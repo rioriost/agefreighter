@@ -1,11 +1,18 @@
 # agefreighter
 
-agefreighter 2.x is a Go command-line tool for validated, resumable graph
-migration from CSV and other delimited files, PostgreSQL, Neo4j, and Azure
-Cosmos DB into [Apache AGE](https://age.apache.org/) or PostgreSQL 19's native
-SQL/PGQ property graphs. Property graphs represent
-entities as vertices, relationships as edges, and their attributes as
-properties.
+agefreighter is a Go CLI that moves graph data from files or other databases
+into PostgreSQL without a custom migration pipeline.
+
+- Read from CSV and other delimited files, PostgreSQL, Neo4j, or Azure Cosmos DB.
+- Load into [Apache AGE](https://age.apache.org/) or PostgreSQL 19's experimental
+  native SQL/PGQ property graphs.
+- Create or atomically replace a graph, or update it with append and upsert.
+- Resume interrupted migrations from the last committed checkpoint.
+- Validate job configuration before loading and verify the committed graph
+  against recorded counts and digests.
+
+Property graphs represent entities as vertices, relationships as edges, and
+their attributes as properties.
 
 Apache AGE is an open-source PostgreSQL extension that adds graph storage and
 openCypher queries while retaining PostgreSQL's relational capabilities.
