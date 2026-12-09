@@ -517,7 +517,11 @@ func seedTinyNeo4j(t *testing.T, ctx context.Context, manifest portable.Manifest
 			props := map[string]any{}
 			for _, name := range table.Columns {
 				if name != "start_id" && name != "end_id" {
-					props[name] = tinyNativeValue(t, doc[name])
+					value, err := neo4jFixtureValue(t, doc[name], table.Types[name])
+					if err != nil {
+						t.Fatalf("seed Neo4j fixture property %s: %v", name, err)
+					}
+					props[name] = value
 				}
 			}
 			rows = append(rows, map[string]any{"props": props, "start": doc["start_id"], "end": doc["end_id"]})

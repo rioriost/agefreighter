@@ -220,6 +220,8 @@ func (iterator *Iterator) Next(ctx context.Context) (sourcecontract.Item, error)
 		if err := iterator.options.ProfileBudget.CanProcess(); err != nil {
 			return sourcecontract.Item{}, err
 		}
+		pageCharge := page.pageBytes
+		page.pageBytes = 0
 		page.itemIndex++
 		iterator.telemetry.recordDecoded(int64(len(raw)))
 		if err := iterator.options.ProfileBudget.Charge(
@@ -246,7 +248,7 @@ func (iterator *Iterator) Next(ctx context.Context) (sourcecontract.Item, error)
 		return sourcecontract.Item{
 			Record:      record,
 			SampleBytes: size,
-			SizeBytes:   saturatingAdd(size, page.pageBytes),
+			SizeBytes:   saturatingAdd(size, pageCharge),
 		}, nil
 	}
 }
@@ -324,6 +326,10 @@ func (iterator *Iterator) openNextPage(ctx context.Context) error {
 		}
 		iterator.hasResume = false
 	}
+	pageBytes := computePageBytes(page.Items)
+	if skip > 0 {
+		pageBytes = 0
+	}
 	iterator.current = &openPage{
 		items:               page.Items,
 		itemIndex:           skip,
@@ -331,7 +337,7 @@ func (iterator *Iterator) openNextPage(ctx context.Context) error {
 		openContinuation:    continuation,
 		hasNextContinuation: page.HasContinuation,
 		nextContinuation:    page.ContinuationToken,
-		pageBytes:           computePageBytes(page.Items),
+		pageBytes:           pageBytes,
 	}
 	iterator.telemetry.recordPage(page)
 	return nil
@@ -383,7 +389,7 @@ func (iterator *Iterator) fetchPage(
 		},
 	)
 	if err != nil {
-		return Page{}, fmt.Errorf("open Cosmos query pager: %w", err)
+		return Page{}, fmt.Errorf("open Cosmos query pager: %w", sanitizeQueryPageError(err))
 	}
 	page, err := pager.NextPage(ctx)
 	if err != nil {
@@ -395,7 +401,7 @@ func (iterator *Iterator) fetchPage(
 				sourcecontract.ProfileBudgetUsage{FailedRequestAttempts: 1},
 			)
 		}
-		return Page{}, fmt.Errorf("fetch Cosmos query page: %w", err)
+		return Page{}, fmt.Errorf("fetch Cosmos query page: %w", sanitizeQueryPageError(err))
 	}
 	var rawBytes int64
 	for _, item := range page.Items {
@@ -412,6 +418,13 @@ func (iterator *Iterator) fetchPage(
 		return Page{}, err
 	}
 	return page, nil
+}
+
+func sanitizeQueryPageError(err error) error {
+	if errors.Is(err, io.EOF) {
+		return fmt.Errorf("%w: %s", io.ErrUnexpectedEOF, err.Error())
+	}
+	return err
 }
 
 // buildPosition renders the SourcePosition attached to a record (or
@@ -640,9 +653,8 @@ func estimateValueSize(value model.Value) int64 {
 
 // computePageBytes conservatively estimates the retained memory of the
 // current page's raw items (their raw JSON bytes plus per-item overhead).
-// It is charged, in full, to every record produced from that page: an
-// intentional over-count so pipeline admission control stays safe even
-// though only one page is ever retained at a time.
+// It is charged once to the first record produced from that page so
+// pipeline admission control and batch byte accounting reflect actual page memory.
 func computePageBytes(items [][]byte) int64 {
 	const perItemOverhead int64 = 48
 	var total int64

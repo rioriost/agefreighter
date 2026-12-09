@@ -1,0 +1,50 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "_generator": {
+      "name": "bicep",
+      "version": "0.49.2.45890",
+      "templateHash": "17617597849595350606"
+    }
+  },
+  "variables": {
+    "sourceSubnets": [
+      {
+        "name": "p2-postgres-pg17",
+        "prefix": "10.86.2.0/28"
+      },
+      {
+        "name": "p2-postgres-pg18",
+        "prefix": "10.86.2.16/28"
+      }
+    ]
+  },
+  "resources": [
+    {
+      "copy": {
+        "name": "sourceSubnet",
+        "count": "[length(variables('sourceSubnets'))]",
+        "mode": "serial",
+        "batchSize": 1
+      },
+      "type": "Microsoft.Network/virtualNetworks/subnets",
+      "apiVersion": "2024-07-01",
+      "name": "[format('{0}/{1}', 'afht-20261118-vnet', variables('sourceSubnets')[copyIndex()].name)]",
+      "properties": {
+        "addressPrefix": "[variables('sourceSubnets')[copyIndex()].prefix]",
+        "defaultOutboundAccess": false,
+        "privateEndpointNetworkPolicies": "Enabled"
+      }
+    }
+  ],
+  "outputs": {
+    "sourceSubnetIds": {
+      "type": "array",
+      "copy": {
+        "count": "[length(variables('sourceSubnets'))]",
+        "input": "[resourceId('Microsoft.Network/virtualNetworks/subnets', 'afht-20261118-vnet', variables('sourceSubnets')[copyIndex()].name)]"
+      }
+    }
+  }
+}

@@ -15,7 +15,7 @@ func gremlinFixtureID(spec fixture.VertexSpec, key int64, id string) ([]byte, er
 	if key < spec.FirstKey || key >= spec.FirstKey+spec.Count {
 		return nil, fmt.Errorf("Gremlin endpoint outside frozen label range")
 	}
-	partition := spec.Label + "-" + strconv.FormatInt((key-spec.FirstKey)%64, 10)
+	partition := spec.Label + "-" + strconv.FormatInt((key-spec.FirstKey+spec.IDOffset)%64, 10)
 	return json.Marshal([2]string{partition, id})
 }
 
@@ -33,22 +33,27 @@ func gremlinFixtureVertex(spec fixture.VertexSpec, row []string) (int64, []byte,
 }
 
 func gremlinFixtureEdge(spec fixture.EdgeSpec, vertices map[string]fixture.VertexSpec, row []string) (int64, []byte, error) {
-	key, line, err := fixtureEdge(spec, vertices, row)
+	return gremlinFixtureEdgeWithAppend(spec, vertices, nil, row)
+}
+
+func gremlinFixtureEdgeWithAppend(spec fixture.EdgeSpec, vertices, added map[string]fixture.VertexSpec, row []string) (int64, []byte, error) {
+	key, line, err := fixtureEdgeWithAppend(spec, vertices, added, row)
 	if err != nil {
 		return 0, nil, err
 	}
 	fields := bytes.SplitN(line, []byte{0}, 7)
 	startKey, _ := strconv.ParseInt(row[2], 10, 64)
 	endKey, _ := strconv.ParseInt(row[3], 10, 64) // validated by fixtureEdge
-	fields[3], err = gremlinFixtureID(vertices[spec.Start], startKey, row[1])
+	startSpec := fixtureEndpointSpec(vertices, added, spec.Start, startKey)
+	fields[3], err = gremlinFixtureID(startSpec, startKey, row[1])
 	if err != nil {
 		return 0, nil, err
 	}
-	fields[4], err = gremlinFixtureID(vertices[spec.Start], startKey, string(fields[4]))
+	fields[4], err = gremlinFixtureID(startSpec, startKey, string(fields[4]))
 	if err != nil {
 		return 0, nil, err
 	}
-	fields[5], err = gremlinFixtureID(vertices[spec.End], endKey, string(fields[5]))
+	fields[5], err = gremlinFixtureID(fixtureEndpointSpec(vertices, added, spec.End, endKey), endKey, string(fields[5]))
 	if err != nil {
 		return 0, nil, err
 	}

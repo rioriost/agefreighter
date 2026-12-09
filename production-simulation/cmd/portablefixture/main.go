@@ -17,6 +17,7 @@ import (
 
 func main() {
 	manifest := flag.String("manifest", "", "verified production-simulation fixture manifest")
+	base := flag.String("base-manifest", "", "original manifest for standalone append or upsert connector parity")
 	output := flag.String("output", "", "new portable fixture directory")
 	format := flag.String("cosmos-format", "explicit", "explicit or gremlin (offline round-trip verification)")
 	flag.Parse()
@@ -35,12 +36,12 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	if err := verify(ctx, *manifest, *output, result); err != nil {
+	if err := verify(ctx, *base, *manifest, *output, result); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 	if *format == "gremlin" {
-		if err := verifyGremlin(ctx, *manifest, *output, result); err != nil {
+		if err := verifyGremlin(ctx, *base, *manifest, *output, result); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -51,12 +52,22 @@ func main() {
 	}
 }
 
-func verifyGremlin(ctx context.Context, input, output string, result portable.Manifest) error {
-	expected, err := rangedigest.GremlinFixtureManifest(ctx, input, 100_000)
+func verifyGremlin(ctx context.Context, base, input, output string, result portable.Manifest) error {
+	var expected, actual rangedigest.Manifest
+	var err error
+	if base == "" {
+		expected, err = rangedigest.GremlinFixtureManifest(ctx, input, 100_000)
+	} else {
+		expected, err = rangedigest.GremlinDeltaFixtureManifest(ctx, base, input, 100_000)
+	}
 	if err != nil {
 		return err
 	}
-	actual, err := rangedigest.GremlinDocumentsManifest(ctx, output, result, 100_000)
+	if base == "" {
+		actual, err = rangedigest.GremlinDocumentsManifest(ctx, output, result, 100_000)
+	} else {
+		actual, err = rangedigest.GremlinDeltaDocumentsManifest(ctx, output, input, result, 100_000)
+	}
 	if err != nil {
 		return err
 	}
@@ -78,8 +89,14 @@ func verifyGremlin(ctx context.Context, input, output string, result portable.Ma
 	return err
 }
 
-func verify(ctx context.Context, input, output string, result portable.Manifest) error {
-	expected, err := rangedigest.FixtureManifest(ctx, input, 100_000)
+func verify(ctx context.Context, base, input, output string, result portable.Manifest) error {
+	var expected rangedigest.Manifest
+	var err error
+	if base == "" {
+		expected, err = rangedigest.FixtureManifest(ctx, input, 100_000)
+	} else {
+		expected, err = rangedigest.DeltaFixtureManifest(ctx, base, input, 100_000)
+	}
 	if err != nil {
 		return err
 	}

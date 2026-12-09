@@ -1,0 +1,604 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2018-05-01/subscriptionDeploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "_generator": {
+      "name": "bicep",
+      "version": "0.49.2.45890",
+      "templateHash": "18196903965835850556"
+    }
+  },
+  "parameters": {
+    "source": {
+      "type": "string",
+      "defaultValue": "csv",
+      "allowedValues": [
+        "csv",
+        "postgresql",
+        "neo4j44",
+        "neo4j526",
+        "cosmos",
+        "gremlin"
+      ],
+      "metadata": {
+        "description": "Source for the two independent lanes. CSV is the original default."
+      }
+    },
+    "wave": {
+      "type": "string",
+      "defaultValue": "20261123-w01",
+      "minLength": 12,
+      "maxLength": 12,
+      "metadata": {
+        "description": "Exact wave ID from the reviewed lease, in YYYYMMDD-wNN format. Keep the default for the original CSV lanes."
+      }
+    },
+    "pg17LeaseId": {
+      "type": "string",
+      "minLength": 36,
+      "maxLength": 36,
+      "metadata": {
+        "description": "PG17 lease ID from the reviewed immutable Automation guard configuration."
+      }
+    },
+    "pg18LeaseId": {
+      "type": "string",
+      "minLength": 36,
+      "maxLength": 36,
+      "metadata": {
+        "description": "PG18 lease ID from the reviewed immutable Automation guard configuration."
+      }
+    },
+    "sshPublicKey": {
+      "type": "string",
+      "metadata": {
+        "description": "Approved loader SSH public key. No private key is used by the deployment."
+      }
+    },
+    "administratorUsername": {
+      "type": "string",
+      "defaultValue": "azureuser",
+      "metadata": {
+        "description": "Local Linux account for Azure VM provisioning. Password authentication is disabled."
+      }
+    },
+    "fallbackShutdownTime": {
+      "type": "string",
+      "minLength": 4,
+      "maxLength": 4,
+      "metadata": {
+        "description": "Fallback VM shutdown time in UTC (HHmm). This does not replace the lease guard."
+      }
+    },
+    "stage": {
+      "type": "string",
+      "defaultValue": "enroll",
+      "allowedValues": [
+        "enroll",
+        "workers",
+        "writers",
+        "writerPools"
+      ],
+      "metadata": {
+        "description": "Enroll, stage workers, provision writers, or reconcile only missing writer children."
+      }
+    },
+    "allowApprovedNatFallback": {
+      "type": "bool",
+      "defaultValue": false,
+      "metadata": {
+        "description": "Explicitly enable the previously approved, single existing NAT address on the new writers."
+      }
+    },
+    "postgresqlAutoStopException": {
+      "type": "bool",
+      "defaultValue": false,
+      "metadata": {
+        "description": "Apply the approved auto-stop exception only to newly enrolled PostgreSQL lane groups. The lease guard and VM shutdown schedules remain active."
+      }
+    }
+  },
+  "variables": {
+    "copy": [
+      {
+        "name": "groupNames",
+        "count": "[length(variables('lanes'))]",
+        "input": "[format('rg-agefreighter-horizon-p2-{0}-{1}-pg{2}', parameters('wave'), parameters('source'), variables('lanes')[copyIndex('groupNames')].major)]"
+      }
+    ],
+    "location": "japaneast",
+    "lanes": [
+      {
+        "major": "17",
+        "leaseId": "[parameters('pg17LeaseId')]"
+      },
+      {
+        "major": "18",
+        "leaseId": "[parameters('pg18LeaseId')]"
+      }
+    ]
+  },
+  "resources": [
+    {
+      "copy": {
+        "name": "groups",
+        "count": "[length(variables('lanes'))]"
+      },
+      "condition": "[equals(parameters('stage'), 'enroll')]",
+      "type": "Microsoft.Resources/resourceGroups",
+      "apiVersion": "2025-04-01",
+      "name": "[variables('groupNames')[copyIndex()]]",
+      "location": "[variables('location')]",
+      "tags": "[union(createObject('application', 'agefreighter', 'campaign', 'afhs-20261118', 'phase', 'p2', 'source', parameters('source'), 'targetMajor', variables('lanes')[copyIndex()].major, 'waveId', parameters('wave'), 'qualificationLease', variables('lanes')[copyIndex()].leaseId), if(and(or(or(or(or(equals(parameters('source'), 'postgresql'), equals(parameters('source'), 'cosmos')), equals(parameters('source'), 'gremlin')), equals(parameters('source'), 'neo4j44')), equals(parameters('source'), 'neo4j526')), parameters('postgresqlAutoStopException')), createObject('CostControl', 'Ignore'), createObject()))]"
+    },
+    {
+      "copy": {
+        "name": "laneResources",
+        "count": "[length(variables('lanes'))]"
+      },
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "[format('p2-{0}-{1}-pg{2}-{3}', parameters('wave'), parameters('source'), variables('lanes')[copyIndex()].major, parameters('stage'))]",
+      "resourceGroup": "[variables('groupNames')[copyIndex()]]",
+      "properties": {
+        "expressionEvaluationOptions": {
+          "scope": "inner"
+        },
+        "mode": "Incremental",
+        "parameters": {
+          "source": {
+            "value": "[parameters('source')]"
+          },
+          "wave": {
+            "value": "[parameters('wave')]"
+          },
+          "major": {
+            "value": "[variables('lanes')[copyIndex()].major]"
+          },
+          "leaseId": {
+            "value": "[variables('lanes')[copyIndex()].leaseId]"
+          },
+          "sshPublicKey": {
+            "value": "[parameters('sshPublicKey')]"
+          },
+          "administratorUsername": {
+            "value": "[parameters('administratorUsername')]"
+          },
+          "fallbackShutdownTime": {
+            "value": "[parameters('fallbackShutdownTime')]"
+          },
+          "stage": {
+            "value": "[parameters('stage')]"
+          },
+          "allowApprovedNatFallback": {
+            "value": "[parameters('allowApprovedNatFallback')]"
+          }
+        },
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "1.0.0.0",
+          "metadata": {
+            "_generator": {
+              "name": "bicep",
+              "version": "0.49.2.45890",
+              "templateHash": "13240770703083333994"
+            }
+          },
+          "parameters": {
+            "source": {
+              "type": "string",
+              "allowedValues": [
+                "csv",
+                "postgresql",
+                "neo4j44",
+                "neo4j526",
+                "cosmos",
+                "gremlin"
+              ],
+              "metadata": {
+                "description": "Source for this isolated migration lane."
+              }
+            },
+            "wave": {
+              "type": "string",
+              "defaultValue": "20261123-w01",
+              "minLength": 12,
+              "maxLength": 12,
+              "metadata": {
+                "description": "Exact wave ID from the reviewed lease, in YYYYMMDD-wNN format."
+              }
+            },
+            "major": {
+              "type": "string",
+              "allowedValues": [
+                "17",
+                "18"
+              ],
+              "metadata": {
+                "description": "PostgreSQL major version for the dedicated HorizonDB writer."
+              }
+            },
+            "leaseId": {
+              "type": "string",
+              "metadata": {
+                "description": "Exact lease tag also present on the disposable resource group."
+              }
+            },
+            "sshPublicKey": {
+              "type": "string",
+              "metadata": {
+                "description": "Approved SSH public key; the NIC remains private and the subnet denies inbound traffic."
+              }
+            },
+            "administratorUsername": {
+              "type": "string",
+              "metadata": {
+                "description": "Local Linux account for Azure VM provisioning. Password authentication is disabled."
+              }
+            },
+            "fallbackShutdownTime": {
+              "type": "string",
+              "metadata": {
+                "description": "Fallback daily VM auto-shutdown time in UTC (HHmm)."
+              }
+            },
+            "stage": {
+              "type": "string",
+              "allowedValues": [
+                "enroll",
+                "workers",
+                "writers",
+                "writerPools"
+              ],
+              "metadata": {
+                "description": "Create the guard assignment, private worker, writer, or only missing writer children."
+              }
+            },
+            "allowApprovedNatFallback": {
+              "type": "bool",
+              "metadata": {
+                "description": "Previously approved single-IP HorizonDB fallback. False leaves public access disabled."
+              }
+            }
+          },
+          "variables": {
+            "location": "japaneast",
+            "name": "[format('afhp2-{0}-{1}-pg{2}', parameters('wave'), parameters('source'), parameters('major'))]",
+            "retained": "rg-agefreighter-horizon-tiny-20261118",
+            "natIPv4": "52.253.108.80",
+            "deployWorker": "[equals(parameters('stage'), 'workers')]",
+            "isCosmos": "[or(equals(parameters('source'), 'cosmos'), equals(parameters('source'), 'gremlin'))]",
+            "stageSourceDisk": "[or(or(equals(parameters('source'), 'postgresql'), equals(parameters('source'), 'neo4j44')), equals(parameters('source'), 'neo4j526'))]",
+            "deployWriter": "[equals(parameters('stage'), 'writers')]",
+            "deployPool": "[or(variables('deployWriter'), equals(parameters('stage'), 'writerPools'))]",
+            "tags": "[union(createObject('application', 'agefreighter', 'campaign', 'afhs-20261118', 'phase', 'p2', 'source', parameters('source'), 'targetMajor', parameters('major'), 'waveId', parameters('wave'), 'qualificationLease', parameters('leaseId')), if(or(equals(parameters('source'), 'neo4j44'), equals(parameters('source'), 'neo4j526')), createObject('CostControl', 'Ignore'), createObject()))]"
+          },
+          "resources": [
+            {
+              "condition": "[equals(parameters('stage'), 'enroll')]",
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "name": "[guid(resourceGroup().id, extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', subscription().subscriptionId, variables('retained')), 'Microsoft.Automation/automationAccounts', 'afhs-20261119-guard'), 'horizon-p2-lease-guard')]",
+              "properties": {
+                "principalId": "[reference(extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', subscription().subscriptionId, variables('retained')), 'Microsoft.Automation/automationAccounts', 'afhs-20261119-guard'), '2024-10-23', 'full').identity.principalId]",
+                "principalType": "ServicePrincipal",
+                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'b24988ac-6180-42a0-ab88-20f7382dd24c')]"
+              }
+            },
+            {
+              "condition": "[variables('deployWorker')]",
+              "type": "Microsoft.ManagedIdentity/userAssignedIdentities",
+              "apiVersion": "2024-11-30",
+              "name": "[variables('name')]",
+              "location": "[variables('location')]",
+              "tags": "[variables('tags')]"
+            },
+            {
+              "condition": "[variables('deployWorker')]",
+              "type": "Microsoft.Network/networkInterfaces",
+              "apiVersion": "2024-07-01",
+              "name": "[format('{0}-nic', variables('name'))]",
+              "location": "[variables('location')]",
+              "tags": "[variables('tags')]",
+              "properties": {
+                "enableAcceleratedNetworking": true,
+                "ipConfigurations": [
+                  {
+                    "name": "private",
+                    "properties": {
+                      "privateIPAllocationMethod": "Dynamic",
+                      "subnet": {
+                        "id": "[extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', subscription().subscriptionId, variables('retained')), 'Microsoft.Network/virtualNetworks/subnets', 'afht-20261118-vnet', 'tiny')]"
+                      }
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "condition": "[variables('deployWorker')]",
+              "type": "Microsoft.Compute/disks",
+              "apiVersion": "2026-03-02",
+              "name": "[format('{0}-fixture', variables('name'))]",
+              "location": "[variables('location')]",
+              "zones": "[if(variables('stageSourceDisk'), createArray('1'), null())]",
+              "tags": "[variables('tags')]",
+              "sku": {
+                "name": "Premium_LRS"
+              },
+              "properties": {
+                "creationData": {
+                  "createOption": "Empty"
+                },
+                "diskSizeGB": 256,
+                "encryption": {
+                  "type": "EncryptionAtRestWithPlatformKey"
+                },
+                "networkAccessPolicy": "DenyAll",
+                "publicNetworkAccess": "Disabled"
+              }
+            },
+            {
+              "condition": "[and(variables('deployWorker'), variables('stageSourceDisk'))]",
+              "type": "Microsoft.Compute/disks",
+              "apiVersion": "2026-03-02",
+              "name": "[format('{0}-source-data', variables('name'))]",
+              "location": "[variables('location')]",
+              "zones": [
+                "1"
+              ],
+              "tags": "[variables('tags')]",
+              "sku": {
+                "name": "PremiumV2_LRS"
+              },
+              "properties": {
+                "creationData": {
+                  "createOption": "Empty"
+                },
+                "diskSizeGB": 1024,
+                "diskIOPSReadWrite": 10000,
+                "diskMBpsReadWrite": 750,
+                "encryption": {
+                  "type": "EncryptionAtRestWithPlatformKey"
+                },
+                "networkAccessPolicy": "DenyAll",
+                "publicNetworkAccess": "Disabled"
+              }
+            },
+            {
+              "condition": "[variables('deployWorker')]",
+              "type": "Microsoft.Compute/virtualMachines",
+              "apiVersion": "2026-04-01",
+              "name": "[variables('name')]",
+              "location": "[variables('location')]",
+              "zones": "[if(variables('stageSourceDisk'), createArray('1'), null())]",
+              "tags": "[variables('tags')]",
+              "identity": {
+                "type": "[if(variables('isCosmos'), 'SystemAssigned, UserAssigned', 'UserAssigned')]",
+                "userAssignedIdentities": {
+                  "[format('{0}', resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('name')))]": {}
+                }
+              },
+              "properties": {
+                "hardwareProfile": {
+                  "vmSize": "Standard_D8ds_v5"
+                },
+                "securityProfile": {
+                  "securityType": "TrustedLaunch",
+                  "encryptionAtHost": true,
+                  "uefiSettings": {
+                    "secureBootEnabled": true,
+                    "vTpmEnabled": true
+                  }
+                },
+                "storageProfile": {
+                  "diskControllerType": "[if(or(equals(parameters('source'), 'neo4j44'), equals(parameters('source'), 'neo4j526')), 'SCSI', null())]",
+                  "imageReference": {
+                    "publisher": "Canonical",
+                    "offer": "ubuntu-24_04-lts",
+                    "sku": "server",
+                    "version": "24.04.202610250"
+                  },
+                  "osDisk": {
+                    "name": "[format('{0}-os', variables('name'))]",
+                    "createOption": "FromImage",
+                    "diskSizeGB": 128,
+                    "managedDisk": {
+                      "storageAccountType": "Premium_LRS"
+                    },
+                    "caching": "ReadWrite",
+                    "deleteOption": "Delete"
+                  },
+                  "dataDisks": "[concat(createArray(createObject('lun', 0, 'name', format('{0}-fixture', variables('name')), 'createOption', 'Attach', 'managedDisk', createObject('id', resourceId('Microsoft.Compute/disks', format('{0}-fixture', variables('name')))), 'caching', 'None', 'deleteOption', 'Delete')), if(variables('stageSourceDisk'), createArray(createObject('lun', 1, 'name', format('{0}-source-data', variables('name')), 'createOption', 'Attach', 'managedDisk', createObject('id', resourceId('Microsoft.Compute/disks', format('{0}-source-data', variables('name')))), 'caching', 'None', 'deleteOption', 'Detach')), createArray()))]"
+                },
+                "osProfile": {
+                  "computerName": "[variables('name')]",
+                  "adminUsername": "[parameters('administratorUsername')]",
+                  "allowExtensionOperations": true,
+                  "linuxConfiguration": {
+                    "disablePasswordAuthentication": true,
+                    "provisionVMAgent": true,
+                    "ssh": {
+                      "publicKeys": [
+                        {
+                          "path": "[format('/home/{0}/.ssh/authorized_keys', parameters('administratorUsername'))]",
+                          "keyData": "[parameters('sshPublicKey')]"
+                        }
+                      ]
+                    }
+                  }
+                },
+                "networkProfile": {
+                  "networkInterfaces": [
+                    {
+                      "id": "[resourceId('Microsoft.Network/networkInterfaces', format('{0}-nic', variables('name')))]"
+                    }
+                  ]
+                }
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Compute/disks', format('{0}-fixture', variables('name')))]",
+                "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('name'))]",
+                "[resourceId('Microsoft.Network/networkInterfaces', format('{0}-nic', variables('name')))]",
+                "[resourceId('Microsoft.Compute/disks', format('{0}-source-data', variables('name')))]"
+              ]
+            },
+            {
+              "condition": "[variables('deployWorker')]",
+              "type": "Microsoft.DevTestLab/schedules",
+              "apiVersion": "2018-09-15",
+              "name": "[format('shutdown-computevm-{0}', variables('name'))]",
+              "location": "[variables('location')]",
+              "tags": "[variables('tags')]",
+              "properties": {
+                "status": "Enabled",
+                "taskType": "ComputeVmShutdownTask",
+                "targetResourceId": "[resourceId('Microsoft.Compute/virtualMachines', variables('name'))]",
+                "timeZoneId": "UTC",
+                "dailyRecurrence": {
+                  "time": "[parameters('fallbackShutdownTime')]"
+                },
+                "notificationSettings": {
+                  "status": "Disabled"
+                }
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Compute/virtualMachines', variables('name'))]"
+              ]
+            },
+            {
+              "condition": "[variables('deployWriter')]",
+              "type": "Microsoft.HorizonDb/clusters",
+              "apiVersion": "2026-10-01-preview",
+              "name": "[variables('name')]",
+              "location": "[variables('location')]",
+              "tags": "[variables('tags')]",
+              "properties": {
+                "postgreSqlVersion": "[parameters('major')]",
+                "network": {
+                  "publicAccess": "[if(parameters('allowApprovedNatFallback'), 'Enabled', 'Disabled')]"
+                },
+                "backup": {
+                  "geoRedundancy": "Disabled",
+                  "retentionDays": 7
+                }
+              }
+            },
+            {
+              "condition": "[variables('deployWriter')]",
+              "type": "Microsoft.HorizonDb/parameterGroups",
+              "apiVersion": "2026-10-01-preview",
+              "name": "[format('{0}-age', variables('name'))]",
+              "location": "[variables('location')]",
+              "tags": "[variables('tags')]",
+              "properties": {
+                "postgreSqlVersion": "[parameters('major')]",
+                "description": "[format('Apache AGE configuration for the disposable P2 {0} lane.', toUpper(parameters('source')))]",
+                "parameters": [
+                  {
+                    "name": "azure.extensions",
+                    "value": "age"
+                  },
+                  {
+                    "name": "shared_preload_libraries",
+                    "value": "age"
+                  }
+                ]
+              }
+            },
+            {
+              "condition": "[variables('deployPool')]",
+              "type": "Microsoft.HorizonDb/clusters/pools",
+              "apiVersion": "2026-10-01-preview",
+              "name": "[format('{0}/{1}', variables('name'), 'writer')]",
+              "properties": {
+                "computeModel": {
+                  "type": "Provisioned",
+                  "computeProcessor": "Intel",
+                  "computeGeneration": 1,
+                  "vCores": 8
+                },
+                "nodeCount": 1,
+                "highAvailability": {
+                  "mode": "Disabled"
+                },
+                "parameterGroup": {
+                  "parameterGroupResourceId": "[subscriptionResourceId('Microsoft.HorizonDb/locations/parameterGroups', variables('location'), format('default_pg{0}', parameters('major')))]",
+                  "applyMethod": "Immediate"
+                }
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.HorizonDb/clusters', variables('name'))]"
+              ]
+            },
+            {
+              "condition": "[and(variables('deployPool'), parameters('allowApprovedNatFallback'))]",
+              "type": "Microsoft.HorizonDb/clusters/pools/firewallRules",
+              "apiVersion": "2026-10-01-preview",
+              "name": "[format('{0}/{1}/{2}', variables('name'), 'writer', 'approved-runner-nat-only')]",
+              "properties": {
+                "startIpAddress": "[variables('natIPv4')]",
+                "endIpAddress": "[variables('natIPv4')]"
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.HorizonDb/clusters/pools', variables('name'), 'writer')]"
+              ]
+            },
+            {
+              "condition": "[variables('deployPool')]",
+              "type": "Microsoft.HorizonDb/clusters/authentications",
+              "apiVersion": "2026-10-01-preview",
+              "name": "[format('{0}/{1}', variables('name'), 'microsoftEntra')]",
+              "properties": {
+                "state": "Enabled"
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.HorizonDb/clusters/pools/firewallRules', variables('name'), 'writer', 'approved-runner-nat-only')]",
+                "[resourceId('Microsoft.HorizonDb/clusters/pools', variables('name'), 'writer')]"
+              ]
+            },
+            {
+              "condition": "[variables('deployPool')]",
+              "type": "Microsoft.HorizonDb/clusters/authentications",
+              "apiVersion": "2026-10-01-preview",
+              "name": "[format('{0}/{1}', variables('name'), 'passwordMethod')]",
+              "properties": {
+                "state": "Disabled"
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.HorizonDb/clusters/authentications', variables('name'), 'microsoftEntra')]"
+              ]
+            },
+            {
+              "condition": "[variables('deployWriter')]",
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "scope": "[resourceId('Microsoft.HorizonDb/clusters', variables('name'))]",
+              "name": "[guid(resourceId('Microsoft.HorizonDb/clusters', variables('name')), resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('name')), 'horizon-p2-monitoring-reader')]",
+              "properties": {
+                "principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('name')), '2024-11-30').principalId]",
+                "principalType": "ServicePrincipal",
+                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '43d0d8ad-25c7-4714-9337-8ba259a9fe05')]"
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.HorizonDb/clusters', variables('name'))]"
+              ]
+            }
+          ]
+        }
+      },
+      "dependsOn": [
+        "groups"
+      ]
+    }
+  ],
+  "outputs": {
+    "groupIds": {
+      "type": "array",
+      "copy": {
+        "count": "[length(variables('groupNames'))]",
+        "input": "[subscriptionResourceId('Microsoft.Resources/resourceGroups', variables('groupNames')[copyIndex()])]"
+      }
+    }
+  }
+}

@@ -736,6 +736,25 @@ func TestIteratorChargesTerminalPageFailureAttempt(t *testing.T) {
 	}
 }
 
+func TestIteratorPageFailureWrappingEOFDoesNotReportCleanEOF(t *testing.T) {
+	source := baseVertexSource()
+	client := newFakeClient()
+	client.script("people", "SELECT * FROM c", fakePage{
+		nextPageErr: fmt.Errorf("Post %q: %w", "https://cosmos.example.com:443/dbs/db/colls/people/docs", io.EOF),
+	})
+	iterator, err := NewIterator(t.Context(), IteratorOptions{
+		Namespace: "ns", Source: source, Client: client,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer iterator.Close()
+	_, err = iterator.Next(t.Context())
+	if err == nil || errors.Is(err, io.EOF) || !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("Next() error = %v, want non-io.EOF error wrapping io.ErrUnexpectedEOF", err)
+	}
+}
+
 func TestIteratorSuccessfulPageRetryCountIsExact(t *testing.T) {
 	source := baseVertexSource()
 	client := newFakeClient()
@@ -865,6 +884,41 @@ func TestIteratorSizeBytesScalesWithRetainedPage(t *testing.T) {
 			"SampleBytes included shared page memory: small=%d large=%d",
 			smallItem.SampleBytes,
 			largeItem.SampleBytes,
+		)
+	}
+	secondLargeItem, err := largeIterator.Next(context.Background())
+	if err != nil {
+		t.Fatalf("second Next: %v", err)
+	}
+	if secondLargeItem.SizeBytes != secondLargeItem.SampleBytes {
+		t.Errorf(
+			"subsequent item on same page re-charged pageBytes: SizeBytes=%d SampleBytes=%d",
+			secondLargeItem.SizeBytes,
+			secondLargeItem.SampleBytes,
+		)
+	}
+
+	resumedClient := newFakeClient()
+	resumedClient.script("people", "SELECT * FROM c", fakePage{items: largeItems})
+	resumedIterator, err := NewIterator(context.Background(), IteratorOptions{
+		Namespace:  "ns",
+		Source:     largeSource,
+		Client:     resumedClient,
+		AfterToken: largeItem.Record.Vertex.Position.Token,
+	})
+	if err != nil {
+		t.Fatalf("NewIterator with mid-page resume token: %v", err)
+	}
+	defer resumedIterator.Close()
+	resumedSecondItem, err := resumedIterator.Next(context.Background())
+	if err != nil {
+		t.Fatalf("resumed Next: %v", err)
+	}
+	if resumedSecondItem.SizeBytes != secondLargeItem.SizeBytes {
+		t.Errorf(
+			"mid-page resume changed item SizeBytes: resumed=%d uninterrupted=%d",
+			resumedSecondItem.SizeBytes,
+			secondLargeItem.SizeBytes,
 		)
 	}
 }

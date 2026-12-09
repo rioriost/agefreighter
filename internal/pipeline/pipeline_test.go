@@ -3,6 +3,7 @@ package pipeline
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"strconv"
@@ -720,6 +721,28 @@ func TestRunRejectsNilTransaction(t *testing.T) {
 		if !errors.As(err, &pipelineError) || pipelineError.Class != ErrorContract {
 			t.Fatalf("Run() error = %v", err)
 		}
+	}
+}
+
+func TestRunTreatsWrappedSourceEOFAsSourceError(t *testing.T) {
+	runner, err := New(testOptions())
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	err = runner.Run(
+		context.Background(),
+		&fakeIterator{
+			items:     []source.Item{testItem(1, 10)},
+			errorAt:   1,
+			nextError: fmt.Errorf("fetch page: %w", io.EOF),
+		},
+		&fakeSink{},
+	)
+	var pipelineError *Error
+	if !errors.As(err, &pipelineError) ||
+		pipelineError.Class != ErrorSource ||
+		pipelineError.Operation != "read source" {
+		t.Fatalf("Run() error = %v, want ErrorSource read source", err)
 	}
 }
 

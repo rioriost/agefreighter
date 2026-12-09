@@ -105,6 +105,7 @@ func TestCompareReportsFirstLeafMismatch(t *testing.T) {
 		Source: "fixture", FixtureRoot: strings.Repeat("b", 64), RangeRows: 2,
 		RecordCount: 2, Leaves: []Leaf{leaf}, RootSHA256: strings.Repeat("c", 64),
 	}
+
 	actual := expected
 	actual.Source = "apache-age"
 	comparison, err := Compare(expected, actual)
@@ -117,6 +118,29 @@ func TestCompareReportsFirstLeafMismatch(t *testing.T) {
 	comparison, err = Compare(expected, actual)
 	if err == nil || comparison.Status != "fail" || !strings.Contains(comparison.Mismatch, "leaf 0") {
 		t.Fatalf("mismatch compare = %#v, %v", comparison, err)
+	}
+}
+
+func TestComparePostgreSQLRequiresTheSourceRoleAndEveryRange(t *testing.T) {
+	expected := Manifest{
+		Version: ManifestVersion, CanonicalVersion: CanonicalVersion, Source: "fixture",
+		FixtureRoot: "sealed", RootSHA256: "root", RecordCount: 2, RangeRows: 2,
+		Leaves: []Leaf{{Kind: "e", Name: "SUPPLIES", Rows: 2, SHA256: "expected"}},
+	}
+	actual := expected
+	actual.Source = "postgresql"
+	actual.Leaves = append([]Leaf(nil), expected.Leaves...)
+	if _, err := ComparePostgreSQL(expected, actual); err != nil {
+		t.Fatal(err)
+	}
+	actual.Leaves[0].SHA256 = "different"
+	if got, err := ComparePostgreSQL(expected, actual); err == nil || !strings.Contains(got.Mismatch, "leaf 0") {
+		t.Fatalf("changed source range accepted: %+v", got)
+	}
+	actual = expected
+	actual.Source = "csv"
+	if got, err := ComparePostgreSQL(expected, actual); err == nil || got.Mismatch != "manifest source roles" {
+		t.Fatalf("unrelated connector proof accepted: %+v", got)
 	}
 }
 
