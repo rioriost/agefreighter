@@ -436,7 +436,6 @@ func freezeP2RebootWorkers(jobID string) error {
 	return nil
 }
 
-
 func TestHorizonDBP2Neo4jLoaderRebootRequiresExactNewBoot(t *testing.T) {
 	job := "00000000-0000-0000-0000-000000000001"
 	boot := "00000000-0000-0000-0000-000000000002"

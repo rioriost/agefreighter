@@ -725,4 +725,3 @@ func countRemotePartitions(ctx context.Context, container *azcosmos.ContainerCli
 		return total.Load(), nil
 	}
 }
-

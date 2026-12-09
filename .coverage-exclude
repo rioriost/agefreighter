@@ -4,6 +4,7 @@
 # under the normal test gate, but they are outside the product coverage gate.
 production-simulation/cmd/cosmosfixtureload/main.go
 production-simulation/cmd/fixturegen/main.go
+production-simulation/cmd/horizon-writer-probe/main.go
 production-simulation/cmd/p1runnerverify/main.go
 production-simulation/cmd/portablefixture/main.go
 production-simulation/cmd/rangedigest/main.go
@@ -15,6 +16,7 @@ production-simulation/internal/portable/export.go
 production-simulation/internal/portable/gremlin.go
 production-simulation/internal/rangedigest/canonical.go
 production-simulation/internal/rangedigest/compare.go
+production-simulation/internal/rangedigest/cosmos_snapshot.go
 production-simulation/internal/rangedigest/csv.go
 production-simulation/internal/rangedigest/fixture.go
 production-simulation/internal/rangedigest/gremlin_documents.go
