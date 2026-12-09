@@ -6,7 +6,10 @@ import (
 	"io"
 
 	"github.com/rioriost/agefreighter/internal/config"
+	sourcecontract "github.com/rioriost/agefreighter/internal/source"
 	csvsource "github.com/rioriost/agefreighter/internal/source/csv"
+	neosource "github.com/rioriost/agefreighter/internal/source/neo4j"
+	pgsource "github.com/rioriost/agefreighter/internal/source/postgres"
 	"github.com/rioriost/agefreighter/pkg/model"
 )
 
@@ -17,7 +20,33 @@ func CSVManifest(ctx context.Context, source config.CSVSource, fixtureRoot strin
 	if err != nil {
 		return Manifest{}, err
 	}
-	defer iterator.Close()
+	return connectorManifest(ctx, iterator, "csv", fixtureRoot, rangeRows)
+}
+
+// PostgreSQLManifest reads the ordered source through AGEFreighter's COPY connector.
+func PostgreSQLManifest(ctx context.Context, source config.PostgreSQLSource, dsn, fixtureRoot string, rangeRows int64) (Manifest, error) {
+	iterator, err := pgsource.NewIterator(ctx, pgsource.IteratorOptions{Namespace: "p2", Source: source, DSN: dsn})
+	if err != nil {
+		return Manifest{}, err
+	}
+	return connectorManifest(ctx, iterator, "postgresql", fixtureRoot, rangeRows)
+}
+
+// Neo4jManifest reads the source through the production Bolt keyset iterator.
+func Neo4jManifest(ctx context.Context, source config.Neo4jSource, password, namespace, fixtureRoot string, rangeRows int64) (Manifest, error) {
+	client, err := neosource.NewSDKClient(ctx, source.URI, source.Database, source.Username, password, source.FetchRows)
+	if err != nil {
+		return Manifest{}, err
+	}
+	iterator, err := neosource.NewIterator(ctx, neosource.IteratorOptions{Namespace: namespace, Source: source, Client: client})
+	if err != nil {
+		return Manifest{}, errors.Join(err, client.Close())
+	}
+	return connectorManifest(ctx, iterator, "neo4j", fixtureRoot, rangeRows)
+}
+
+func connectorManifest(ctx context.Context, iterator sourcecontract.Iterator, role, fixtureRoot string, rangeRows int64) (_ Manifest, err error) {
+	defer func() { err = errors.Join(err, iterator.Close()) }()
 	builder, err := newRangeBuilder(rangeRows)
 	if err != nil {
 		return Manifest{}, err
@@ -74,10 +103,10 @@ func CSVManifest(ctx context.Context, source config.CSVSource, fixtureRoot strin
 		}
 	}
 	if kind == "" {
-		return Manifest{}, errors.New("CSV fixture is empty")
+		return Manifest{}, errors.New("source fixture is empty")
 	}
 	if err := builder.end(); err != nil {
 		return Manifest{}, err
 	}
-	return builder.result("csv", fixtureRoot, "", ""), nil
+	return builder.result(role, fixtureRoot, "", ""), nil
 }

@@ -141,8 +141,8 @@ func startP1CosmosTelemetry(t *testing.T, ctx context.Context, cancelPilot conte
 	encoder := json.NewEncoder(log)
 	start := time.Now().UTC().Truncate(time.Minute)
 	observedRU := false
-	collect := func() error {
-		probe, cancel := context.WithTimeout(monitor, 45*time.Second)
+	collectWith := func(parent context.Context) error {
+		probe, cancel := context.WithTimeout(parent, 45*time.Second)
 		defer cancel()
 		token, err := identity.GetToken(probe, policy.TokenRequestOptions{Scopes: []string{"https://management.azure.com/.default"}})
 		if err != nil {
@@ -163,6 +163,12 @@ func startP1CosmosTelemetry(t *testing.T, ctx context.Context, cancelPilot conte
 		if err != nil {
 			return err
 		}
+		phaseThrottles := make(map[time.Time]float64, len(throttles))
+		for at, value := range throttles {
+			if !at.Before(start) {
+				phaseThrottles[at] = value
+			}
+		}
 		for at, value := range charge {
 			observedRU = observedRU || !at.Before(start) && value > 0
 		}
@@ -171,11 +177,12 @@ func startP1CosmosTelemetry(t *testing.T, ctx context.Context, cancelPilot conte
 		}); err != nil {
 			return err
 		}
-		if p1SustainedCosmosThrottles(throttles) {
+		if p1SustainedCosmosThrottles(phaseThrottles) {
 			return errors.New("Cosmos source reported five consecutive minutes of throttling")
 		}
 		return nil
 	}
+	collect := func() error { return collectWith(monitor) }
 	err = collect()
 	for until := time.Now().Add(2 * time.Minute); errors.Is(err, errP1CosmosMetricForbidden) && time.Now().Before(until) && monitor.Err() == nil; {
 		select {
@@ -194,12 +201,21 @@ func startP1CosmosTelemetry(t *testing.T, ctx context.Context, cancelPilot conte
 	go func() {
 		ticker := time.NewTicker(time.Minute)
 		defer ticker.Stop()
-		done <- errors.Join(watchP1Telemetry(monitor, cancelPilot, ticker.C, collect, encoder), log.Close())
+		done <- watchP1Telemetry(monitor, cancelPilot, ticker.C, collect, encoder)
 	}()
 	return func(required bool) {
 		stop()
 		defer client.CloseIdleConnections()
-		if err := <-done; err != nil {
+		err := <-done
+		for until := time.Now().Add(3 * time.Minute); err == nil && required && !observedRU && time.Now().Before(until) && ctx.Err() == nil; {
+			select {
+			case <-ctx.Done():
+				err = ctx.Err()
+			case <-time.After(15 * time.Second):
+				err = collectWith(ctx)
+			}
+		}
+		if err := errors.Join(err, log.Close()); err != nil {
 			t.Error(err)
 		}
 		if required && !observedRU {

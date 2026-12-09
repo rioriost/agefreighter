@@ -26,6 +26,18 @@ import (
 
 const horizonP0Neo4jSeedRows = 512
 
+func neo4jFixtureValue(t *testing.T, value any, kind string) (any, error) {
+	t.Helper()
+	if kind == "float64" && value != nil {
+		number, ok := value.(json.Number)
+		if !ok {
+			return nil, errors.New("typed Neo4j floating-point fixture property required")
+		}
+		return number.Float64()
+	}
+	return tinyNativeValue(t, value), nil
+}
+
 func TestHorizonDBP0Neo4jSourceIntegration(t *testing.T) {
 	if os.Getenv("AGEFREIGHTER_REQUIRE_HORIZON_P0_NEO4J_SOURCE") != "1" {
 		t.Skip("explicit P0 source-only Neo4j fixture preflight required")
@@ -79,7 +91,7 @@ func horizonP0Neo4jScope(source, run, dataset string) (string, error) {
 
 func horizonNeo4jScope(source, run, dataset string, phase fixture.Phase) (string, error) {
 	if (source != "neo4j44" && source != "neo4j526") ||
-		(phase != fixture.PhaseP0 && phase != fixture.PhaseP1) ||
+		(phase != fixture.PhaseP0 && phase != fixture.PhaseP1 && phase != fixture.PhaseP2) ||
 		!regexp.MustCompile(`^r[a-z0-9]{6,30}$`).MatchString(run) ||
 		(dataset != "base" && dataset != "append" && dataset != "upsert") {
 		return "", errors.New("new run-scoped immutable Neo4j dataset required")
@@ -92,15 +104,21 @@ func horizonP0Neo4jQueries(job *config.LoadJob, manifest portable.Manifest, sour
 }
 
 func horizonNeo4jQueries(job *config.LoadJob, manifest portable.Manifest, source, run, dataset string, phase fixture.Phase) error {
-	scope, err := horizonNeo4jScope(source, run, dataset, phase)
-	if err != nil {
-		return err
+	if phase != fixture.PhaseP0 && phase != fixture.PhaseP1 {
+		return errors.New("loopback Neo4j fixtures are limited to P0 and P1")
 	}
 	if job.Source.Type != config.SourceNeo4j || job.Source.Neo4j == nil {
 		return errors.New("explicit Neo4j source required")
 	}
-	n := job.Source.Neo4j
-	if err := validateHorizonP0Neo4jURI(source, n.URI); err != nil {
+	if err := validateHorizonP0Neo4jURI(source, job.Source.Neo4j.URI); err != nil {
+		return err
+	}
+	return setHorizonNeo4jMappings(job.Source.Neo4j, manifest, source, run, dataset, phase)
+}
+
+func setHorizonNeo4jMappings(n *config.Neo4jSource, manifest portable.Manifest, source, run, dataset string, phase fixture.Phase) error {
+	scope, err := horizonNeo4jScope(source, run, dataset, phase)
+	if err != nil {
 		return err
 	}
 	n.Discovery, n.SourceID, n.FetchRows = nil, "horizon-"+string(phase)+"-"+source, 20_000
@@ -135,7 +153,7 @@ func horizonNeo4jQueries(job *config.LoadJob, manifest portable.Manifest, source
 		}
 		projection := " RETURN " + strings.Join(columns, ",") + " ORDER BY source_key LIMIT $pageRows"
 		query := match + " WHERE $afterKey IS NULL OR " + entity + ".source_key > $afterKey" + projection
-		if phase == fixture.PhaseP1 {
+		if phase != fixture.PhaseP0 {
 			// The initial page must stay index-backed after the job is serialized.
 			hint := " USING INDEX "
 			if source == "neo4j526" {
@@ -168,9 +186,22 @@ func seedHorizonP0Neo4j(t *testing.T, ctx context.Context, paths rangedigest.Sce
 func seedHorizonNeo4j(t *testing.T, ctx context.Context, paths rangedigest.Scenario,
 	manifests map[string]portable.Manifest, directories map[string]string, source, run, output, password string, phase fixture.Phase,
 ) error {
+	return seedHorizonNeo4jDatasets(t, ctx, paths, manifests, directories, source, run, output, password, phase,
+		func(job *config.LoadJob, manifest portable.Manifest, dataset string) error {
+			if phase == fixture.PhaseP1 {
+				setP1Neo4jConnection(job, source)
+			}
+			return horizonNeo4jQueries(job, manifest, source, run, dataset, phase)
+		})
+}
+
+func seedHorizonNeo4jDatasets(t *testing.T, ctx context.Context, paths rangedigest.Scenario,
+	manifests map[string]portable.Manifest, directories map[string]string, source, run, output, password string, phase fixture.Phase,
+	configure func(*config.LoadJob, portable.Manifest, string) error,
+) error {
 	t.Helper()
 	seedRows := horizonP0Neo4jSeedRows
-	if phase == fixture.PhaseP1 {
+	if phase != fixture.PhaseP0 {
 		seedRows = 4096
 	}
 	scopes, jobs := map[string]string{}, map[string]config.LoadJob{}
@@ -185,10 +216,7 @@ func seedHorizonNeo4j(t *testing.T, ctx context.Context, paths rangedigest.Scena
 			return errors.New("verified portable provenance required before Neo4j source writes")
 		}
 		job := tinyJob(manifest, directories[dataset], source, 17)
-		if phase == fixture.PhaseP1 {
-			setP1Neo4jConnection(&job, source)
-		}
-		if err := horizonNeo4jQueries(&job, manifest, source, run, dataset, phase); err != nil {
+		if err := configure(&job, manifest, dataset); err != nil {
 			return err
 		}
 		configPath := filepath.Join(output, "neo4j-"+dataset+"-source.json")
@@ -229,6 +257,19 @@ func seedHorizonNeo4j(t *testing.T, ctx context.Context, paths rangedigest.Scena
 	}
 	if version != expected {
 		return fmt.Errorf("expected pinned Neo4j %s source, got %v", expected, version)
+	}
+	if phase == fixture.PhaseP2 {
+		empty, err := session.Run(ctx, "MATCH (n) RETURN count(n) = 0 AS empty", nil)
+		if err != nil {
+			return err
+		}
+		row, err := empty.Single(ctx)
+		if err != nil {
+			return err
+		}
+		if empty, _ := row.Get("empty"); empty != true {
+			return errors.New("P2 source must be fresh before seeding; do not replay a failed seed")
+		}
 	}
 	execute := func(query string) error {
 		result, err := session.Run(ctx, query, nil)
@@ -321,18 +362,11 @@ func seedHorizonNeo4j(t *testing.T, ctx context.Context, paths rangedigest.Scena
 					props := map[string]any{}
 					for _, name := range table.Columns {
 						if name != "start_id" && name != "end_id" {
-							props[name] = tinyNativeValue(t, doc[name])
-							if table.Types[name] == "float64" && doc[name] != nil {
-								number, ok := doc[name].(json.Number)
-								if !ok {
-									return errors.New("typed Neo4j floating-point fixture property required")
-								}
-								value, err := number.Float64()
-								if err != nil {
-									return err
-								}
-								props[name] = value
+							value, err := neo4jFixtureValue(t, doc[name], table.Types[name])
+							if err != nil {
+								return err
 							}
+							props[name] = value
 						}
 					}
 					rows = append(rows, map[string]any{"props": props, "start": doc["start_id"], "end": doc["end_id"]})

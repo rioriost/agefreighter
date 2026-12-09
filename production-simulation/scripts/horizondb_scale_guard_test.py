@@ -1,9 +1,14 @@
+import ast
 import contextlib
 import copy
 import datetime as dt
+import hashlib
 import importlib.util
 import io
+import json
 from pathlib import Path
+import runpy
+import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
@@ -46,6 +51,8 @@ class FakeClient:
         self.worker_stop_ok = True
         self.worker_stopped = False
         self.cost_available = True
+        self.reported_usd = 100
+        self.groups = {}
 
     def request(self, method, path, body=None, missing_ok=False, *, retry_read_timeout=False):
         self.calls.append((method, path))
@@ -53,14 +60,19 @@ class FakeClient:
         if resource.endswith("/Microsoft.CostManagement/query"):
             if not self.cost_available:
                 raise RuntimeError("cost telemetry unavailable")
-            return {"properties": {"columns": [{"name": "PreTaxCost"}, {"name": "Currency"}],
-                                   "rows": [[100, "USD"]]}}, {}
+            return {"id": resource + "/mock", "properties": {"columns": [{"name": "PreTaxCost"}, {"name": "Currency"}],
+                       "rows": [] if self.reported_usd is None else [[self.reported_usd, "USD"]]}}, {
+                           "X-Qualification-HTTP-Status": "200"}
         if resource in self.deleted:
             return None, {}
         if resource == DISK:
             return {"properties": {"provisioningState": "Succeeded"}}, {}
         if resource == NEW:
             return {"tags": {"campaign": "afhs-20261118", "qualificationLease": LEASE}}, {}
+        if resource in self.groups:
+            return {"tags": self.groups[resource]}, {}
+        if resource.removesuffix("/resources") in self.groups:
+            return {"value": []}, {}
         if resource == NEW + "/resources":
             return {"value": ([{"id": NEW + "/providers/Microsoft.Compute/virtualMachines/loader",
                                 "type": "Microsoft.Compute/virtualMachines"}]
@@ -95,6 +107,212 @@ class FakeClient:
         resource = path.split("?")[0]
         if method == "DELETE":
             self.deleted.add(resource)
+
+
+class P2WaveTests(unittest.TestCase):
+    def test_exact_neo4j_snapshot_must_match_the_physical_os_disk(self):
+        source = NEW + "/providers/Microsoft.Compute/disks/loader-os"
+        physical_id = "00000000-0000-0000-0000-000000000003"
+        client = Mock()
+        props = {"creationData": {"sourceResourceId": source, "sourceUniqueId": physical_id.upper()},
+                 "provisioningState": "Succeeded", "incremental": True,
+                 "networkAccessPolicy": "DenyAll", "publicNetworkAccess": "Disabled"}
+        client.request.return_value = ({"properties": props, "sku": {"name": "Standard_LRS"}}, {})
+        with contextlib.redirect_stdout(io.StringIO()):
+            proof = guard.preserve_snapshot(client, settings(), OLD, source, physical_id)
+        self.assertEqual(proof["sourceUniqueId"], physical_id)
+        props["creationData"]["sourceUniqueId"] = LEASE
+        with self.assertRaisesRegex(RuntimeError, "physical Neo4j OS disk"):
+            guard.preserve_snapshot(client, settings(), OLD, source, physical_id)
+        self.assertEqual({args[0] for args, _ in client.request.call_args_list}, {"GET"})
+
+    def wave(self, first_expired=False):
+        cfg = settings()
+        for key in ("leaseId", "deadlineUtc", "deleteTargets", "deletionReserveUSD", "maxHourlyUSD"):
+            del cfg[key]
+        cfg["waveId"] = "20261123-w01"
+        cfg["lanes"] = []
+        now = dt.datetime.now(dt.timezone.utc)
+        for index, source in enumerate(("csv", "postgresql")):
+            cfg["lanes"].append({
+                "source": source, "targetMajor": 17,
+                "leaseId": f"00000000-0000-0000-0000-00000000000{index + 2}",
+                "deadlineUtc": (now + dt.timedelta(hours=-1 if index == 0 and first_expired else 2)).isoformat(),
+                "deleteTargets": [
+                    SUB + "/resourceGroups/rg-agefreighter-horizon-p2-" + cfg["waveId"] + "-" + source + "-pg17"
+                ],
+                "maxHourlyUSD": 10, "deletionReserveUSD": 15,
+            })
+        return cfg
+
+    def run_wave(self, cfg, *, reported=100, bad_owner=False, cost_available=True):
+        client = FakeClient()
+        client.reported_usd = reported
+        client.cost_available = cost_available
+        for index, lane in enumerate(cfg["lanes"]):
+            client.groups[lane["deleteTargets"][0]] = {
+                "application": "agefreighter", "campaign": "afhs-20261118", "phase": "p2",
+                "source": "gremlin" if bad_owner and index == 0 else lane["source"],
+                "targetMajor": str(lane["targetMajor"]), "qualificationLease": lane["leaseId"], "waveId": cfg["waveId"],
+            }
+        with patch.object(guard, "Client", return_value=client), contextlib.redirect_stdout(io.StringIO()):
+            if bad_owner:
+                with self.assertRaisesRegex(RuntimeError, "does not identify the enrolled P2 route"):
+                    guard.main_p2_wave(cfg)
+            else:
+                guard.main_p2_wave(cfg)
+        return client.deleted
+
+    def test_deadline_retires_only_the_expired_group(self):
+        cfg = self.wave(first_expired=True)
+        self.assertEqual(self.run_wave(cfg), set(cfg["lanes"][0]["deleteTargets"]))
+
+    def test_budget_stop_accounts_for_both_lanes(self):
+        cfg = self.wave()
+        self.assertEqual(self.run_wave(cfg, reported=3521),
+                         {lane["deleteTargets"][0] for lane in cfg["lanes"]})
+        self.assertEqual(self.run_wave(cfg, reported=3519), set())
+
+    def increased_limit_wave(self, start, wave="20261125-w02"):
+        cfg = self.wave()
+        cfg["waveId"] = wave
+        cfg["startedAtUtc"] = start.isoformat()
+        cfg["monthlyLimitUSD"] = 5250
+        for lane in cfg["lanes"]:
+            lane["deadlineUtc"] = (start + dt.timedelta(hours=16)).isoformat()
+            lane["deleteTargets"][0] = lane["deleteTargets"][0].replace("20261123-w01", cfg["waveId"])
+        return cfg
+
+    def test_increased_limit_sets_the_enrollment_and_runtime_budget_for_each_billing_month(self):
+        for wave, start in (
+            ("20261125-w02", dt.datetime(2026, 11, 25, tzinfo=dt.timezone.utc)),
+            ("20261201-w01", dt.datetime(2026, 12, 1, tzinfo=dt.timezone.utc)),
+            ("20270101-w01", dt.datetime(2027, 1, 1, tzinfo=dt.timezone.utc)),
+        ):
+            with self.subTest(wave=wave):
+                cfg = self.increased_limit_wave(start, wave)
+                cfg["baselineCostUSD"] = 4000
+                guard.validate_p2_wave(cfg)
+                with self.assertRaisesRegex(ValueError, "invalid conservative cost"):
+                    guard.validate_p2_wave({k: v for k, v in cfg.items() if k != "monthlyLimitUSD"})
+                with patch.object(guard.dt, "datetime", wraps=dt.datetime) as clock:
+                    clock.now.return_value = start + dt.timedelta(hours=1)
+                    self.assertEqual(self.run_wave(cfg, reported=5039), set())
+                    scopes = {lane["deleteTargets"][0] for lane in cfg["lanes"]}
+                    self.assertEqual(self.run_wave(cfg, reported=5040), scopes)
+                    self.assertEqual(self.run_wave(cfg, cost_available=False), scopes)
+                    clock.now.return_value = start + dt.timedelta(days=1)
+                    self.assertEqual(self.run_wave(cfg, reported=0), scopes)
+
+    def test_increased_limit_rejects_an_unapproved_amount_or_inconsistent_billing_month(self):
+        december = dt.datetime(2026, 12, 1, tzinfo=dt.timezone.utc)
+        cfg = self.increased_limit_wave(december, "20261201-w01")
+        with self.assertRaisesRegex(ValueError, "unapproved P2 monthly limit"):
+            guard.validate_p2_wave({**cfg, "monthlyLimitUSD": 5251})
+        with self.assertRaisesRegex(ValueError, "matching UTC billing month"):
+            guard.validate_p2_wave(self.increased_limit_wave(december))
+        with self.assertRaisesRegex(ValueError, "matching UTC billing month"):
+            guard.validate_p2_wave(self.increased_limit_wave(
+                dt.datetime(2026, 10, 25, tzinfo=dt.timezone.utc), "20261025-w02",
+            ))
+
+    def test_estimate_applies_only_to_the_scoped_wave_and_empty_cost_rows(self):
+        start = dt.datetime(2026, 12, 1, 4, tzinfo=dt.timezone.utc)
+        cfg = self.increased_limit_wave(start, guard.P2_ESTIMATE_WAVE)
+        cfg.update(costPostingPolicy=guard.P2_ESTIMATE_POLICY, baselineCostUSD=2100)
+        for major, lane in zip((17, 18), cfg["lanes"], strict=True):
+            lane.update(source="postgresql", targetMajor=major, deletionReserveUSD=30,
+                        deleteTargets=[SUB + f"/resourceGroups/rg-agefreighter-horizon-p2-{cfg['waveId']}-postgresql-pg{major}"])
+        targets = {lane["deleteTargets"][0] for lane in cfg["lanes"]}
+        with patch.object(guard.dt, "datetime", wraps=dt.datetime) as clock:
+            clock.now.return_value = start + dt.timedelta(hours=1)
+            self.assertEqual(self.run_wave(cfg, reported=None), set())
+            self.assertEqual(self.run_wave(cfg, reported=5050), targets)
+            self.assertEqual(self.run_wave(cfg, cost_available=False), targets)
+            self.assertEqual(self.run_wave({k: v for k, v in cfg.items() if k != "costPostingPolicy"}, reported=None), targets)
+            clock.now.return_value = start + dt.timedelta(hours=16)
+            self.assertEqual(self.run_wave(cfg, reported=None), targets)
+        with self.assertRaisesRegex(ValueError, "approved December PostgreSQL pair"):
+            guard.validate_p2_wave({**cfg, "waveId": "20261201-w02"})
+        with self.assertRaisesRegex(ValueError, "approved December PostgreSQL pair"):
+            guard.validate_p2_wave({**cfg, "lanes": cfg["lanes"][:1]})
+
+    def test_reserved_cleanup_must_finish_before_the_billing_month_rolls_over(self):
+        for wave, last_day in (
+            ("20261130-w01", dt.datetime(2026, 11, 30, tzinfo=dt.timezone.utc)),
+            ("20261231-w01", dt.datetime(2026, 12, 31, tzinfo=dt.timezone.utc)),
+        ):
+            with self.subTest(wave=wave):
+                latest = last_day + dt.timedelta(hours=6)
+                guard.validate_p2_wave(self.increased_limit_wave(latest - dt.timedelta(minutes=1), wave))
+                with self.assertRaisesRegex(ValueError, "reserved cleanup"):
+                    guard.validate_p2_wave(self.increased_limit_wave(latest, wave))
+
+    def test_cost_outage_or_invalid_measurement_stops_all_lanes(self):
+        cfg = self.wave()
+        targets = {lane["deleteTargets"][0] for lane in cfg["lanes"]}
+        self.assertEqual(self.run_wave(cfg, cost_available=False), targets)
+        self.assertEqual(self.run_wave(cfg, reported=float("nan")), targets)
+
+    def test_wrong_owner_does_not_prevent_other_lane_retirement(self):
+        cfg = self.wave()
+        self.assertEqual(self.run_wave(cfg, reported=3561, bad_owner=True), set(cfg["lanes"][1]["deleteTargets"]))
+
+    def test_enrollment_rejects_wrong_group_and_combined_overbooking(self):
+        cfg = self.wave()
+        cfg["lanes"][0]["deleteTargets"] = cfg["lanes"][1]["deleteTargets"]
+        with self.assertRaisesRegex(ValueError, "enrolled route group"):
+            guard.validate_p2_wave(cfg)
+        cfg = self.wave()
+        cfg["waveId"] = "20261123-w02"
+        with self.assertRaisesRegex(ValueError, "enrolled route group"):
+            guard.validate_p2_wave(cfg)
+        cfg = self.wave()
+        cfg["baselineCostUSD"] = 3530
+        with self.assertRaisesRegex(ValueError, "combined P2 wave"):
+            guard.validate_p2_wave(cfg)
+
+    def test_enrollment_rejects_repeated_route_or_lease(self):
+        for field in ("source", "leaseId"):
+            with self.subTest(field=field):
+                cfg = self.wave()
+                cfg["lanes"][1][field] = cfg["lanes"][0][field]
+                with self.assertRaisesRegex(ValueError, "duplicate P2 route or lease"):
+                    guard.validate_p2_wave(cfg)
+
+    def test_render_exact_wave_without_overwriting_a_runbook(self):
+        render = runpy.run_path(str(Path(__file__).with_name("horizondb-p2-render-guard.py")))["render"]
+        cfg = self.wave()
+        with tempfile.TemporaryDirectory() as folder:
+            settings_path = Path(folder) / "settings.json"
+            output = Path(folder) / "guard.py"
+            settings_path.write_text(json.dumps(cfg), encoding="utf-8")
+            receipt = render(settings_path, output)
+            source = output.read_bytes()
+            self.assertEqual(receipt["guardConfigSha256"], guard.settings_sha256(cfg))
+            self.assertEqual(receipt["sourceSha256"], hashlib.sha256(source).hexdigest())
+            self.assertEqual(receipt["enrolledDeletionScopes"], [lane["deleteTargets"][0] for lane in cfg["lanes"]])
+            invocation = ast.parse(source).body[-1].value
+            self.assertEqual(invocation.func.id, "main_p2_wave")
+            self.assertEqual(json.loads(ast.literal_eval(invocation.args[0].args[0])), cfg)
+            with self.assertRaises(FileExistsError):
+                render(settings_path, output)
+            self.assertEqual(output.read_bytes(), source)
+
+    def test_separate_sources_in_one_wave_do_not_share_the_published_guard_name(self):
+        render = runpy.run_path(str(Path(__file__).with_name("horizondb-p2-render-guard.py")))["render"]
+        wave = self.wave()
+        names = {}
+        with tempfile.TemporaryDirectory() as folder:
+            for lane in wave["lanes"]:
+                route = lane["source"]
+                settings_path = Path(folder) / f"{route}.json"
+                settings_path.write_text(json.dumps({**wave, "lanes": [lane]}), encoding="utf-8")
+                receipt = render(settings_path, Path(folder) / f"{route}.py")
+                self.assertEqual(receipt["enrolledDeletionScopes"], lane["deleteTargets"])
+                names[route] = receipt["runbook"]
+        self.assertEqual(names["csv"], f"EnforceP2-{wave['waveId']}")
+        self.assertNotEqual(names["postgresql"], names["csv"])
 
 
 class ScopeAndBudgetTests(unittest.TestCase):

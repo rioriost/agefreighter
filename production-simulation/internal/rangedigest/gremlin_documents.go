@@ -26,15 +26,37 @@ import (
 // GremlinDocumentsManifest is OFFLINE ONLY: it exercises the production decoder,
 // not Azure ingestion, Gremlin queries, or the PostgreSQL target.
 func GremlinDocumentsManifest(ctx context.Context, dir string, m portable.Manifest, rangeRows int64) (Manifest, error) {
+	plan, err := fixture.BuildPlan(m.Plan.Phase)
+	if err != nil {
+		return Manifest{}, err
+	}
+	if plan.Phase != fixture.PhaseTiny && plan.Phase != fixture.PhaseP1 && plan.Phase != fixture.PhaseP2 {
+		return Manifest{}, errors.New("offline Gremlin verification requires the canonical tiny, P1 or P2 base plan")
+	}
+	return gremlinDocumentsManifest(ctx, dir, m, plan, rangeRows, plan.Phase != fixture.PhaseP2)
+}
+
+// GremlinDeltaDocumentsManifest verifies a standalone exported delta offline.
+func GremlinDeltaDocumentsManifest(ctx context.Context, dir, deltaPath string, m portable.Manifest, rangeRows int64) (Manifest, error) {
+	delta, err := fixture.Verify(deltaPath)
+	if err != nil {
+		return Manifest{}, err
+	}
+	if delta.Delta == nil || delta.RootSHA256 != m.FixtureRoot {
+		return Manifest{}, errors.New("require the original raw delta for this portable Gremlin input")
+	}
+	return gremlinDocumentsManifest(ctx, dir, m, delta.Plan, rangeRows, false)
+}
+
+func gremlinDocumentsManifest(ctx context.Context, dir string, m portable.Manifest, plan fixture.Plan, rangeRows int64, reversePages bool) (Manifest, error) {
 	if ctx == nil {
 		return Manifest{}, errors.New("context is required")
 	}
 	if m.Version != 1 || m.DocumentFormat != portable.GremlinDocumentFormat || len(m.Tables) == 0 {
 		return Manifest{}, errors.New("invalid Gremlin fixture manifest")
 	}
-	plan, err := fixture.BuildPlan(m.Plan.Phase)
-	if err != nil || !reflect.DeepEqual(plan, m.Plan) || (plan.Phase != fixture.PhaseTiny && plan.Phase != fixture.PhaseP1) || len(m.Tables) != len(plan.VertexSpecs)+len(plan.EdgeSpecs) {
-		return Manifest{}, errors.New("offline Gremlin verification requires the canonical tiny or P1 plan")
+	if !reflect.DeepEqual(plan, m.Plan) || len(m.Tables) != len(plan.VertexSpecs)+len(plan.EdgeSpecs) {
+		return Manifest{}, errors.New("portable Gremlin table plan does not match the canonical fixture")
 	}
 	for index, t := range m.Tables {
 		if index < len(plan.VertexSpecs) {
@@ -76,7 +98,7 @@ func GremlinDocumentsManifest(ctx context.Context, dir string, m portable.Manife
 	if err := check(); err != nil {
 		return Manifest{}, err
 	}
-	client := &gremlinFileClient{files: map[string]string{}, pagers: map[string]*gremlinFilePager{}}
+	client := &gremlinFileClient{files: map[string]string{}, pagers: map[string]*gremlinFilePager{}, reversePages: reversePages}
 	defer client.Close()
 	source := config.CosmosSource{Endpoint: "https://offline.invalid/", Database: "p1", PageSize: 100}
 	for _, t := range m.Tables {
@@ -137,7 +159,9 @@ func GremlinDocumentsManifest(ctx context.Context, dir string, m portable.Manife
 			if err := builder.begin(k, n); err != nil {
 				return Manifest{}, err
 			}
-			sink = targetSink(builder, true, 4_000_000)
+			// Scale proofs stream the on-disk key order; only legacy offline
+			// probes simulate reversed pages and need the sort buffer.
+			sink = targetSink(builder, reversePages, 4_000_000)
 		}
 		key := props["source_key"]
 		if key.Kind != model.ValueInteger {
@@ -170,14 +194,16 @@ func GremlinDocumentsManifest(ctx context.Context, dir string, m portable.Manife
 }
 
 type gremlinFileClient struct {
-	files  map[string]string
-	pagers map[string]*gremlinFilePager
+	files        map[string]string
+	pagers       map[string]*gremlinFilePager
+	reversePages bool
 }
 type gremlinFilePager struct {
-	file *os.File
-	scan *bufio.Scanner
-	done bool
-	page int
+	file         *os.File
+	scan         *bufio.Scanner
+	done         bool
+	page         int
+	reversePages bool
 }
 
 func (c *gremlinFileClient) NewQueryPager(_ string, query string, _ []cosmos.Parameter, o cosmos.QueryOptions) (cosmos.Pager, error) {
@@ -201,7 +227,7 @@ func (c *gremlinFileClient) NewQueryPager(_ string, query string, _ []cosmos.Par
 	}
 	s := bufio.NewScanner(f)
 	s.Buffer(make([]byte, 65536), 1024*1024)
-	p := &gremlinFilePager{file: f, scan: s}
+	p := &gremlinFilePager{file: f, scan: s, reversePages: c.reversePages}
 	c.pagers[query] = p
 	return p, nil
 }
@@ -244,8 +270,10 @@ func (p *gremlinFilePager) NextPage(ctx context.Context) (cosmos.Page, error) {
 		}
 		page.Items = append(page.Items, b)
 	}
-	for i, j := 0, len(page.Items)-1; i < j; i, j = i+1, j-1 {
-		page.Items[i], page.Items[j] = page.Items[j], page.Items[i]
+	if p.reversePages {
+		for i, j := 0, len(page.Items)-1; i < j; i, j = i+1, j-1 {
+			page.Items[i], page.Items[j] = page.Items[j], page.Items[i]
+		}
 	}
 	p.page++
 	page.HasContinuation = !p.done

@@ -2,6 +2,13 @@
 set -euo pipefail
 umask 077
 
+unset AGEFREIGHTER_HORIZON_P1_REFRESH_TEMPORARY_WRITE
+case "$#:${1-}" in
+    0:) ;;
+    1:--temporary-write) export AGEFREIGHTER_HORIZON_P1_REFRESH_TEMPORARY_WRITE=1 ;;
+    *) echo 'Usage: run-horizondb-p1-renewal.sh [--temporary-write]' >&2; exit 2 ;;
+esac
+
 commit="${CANDIDATE_COMMIT:?exact candidate required}"
 lease="${QUALIFICATION_LEASE_ID:?exact lease required}"
 [[ "$commit" =~ ^[a-f0-9]{40}$ ]]
@@ -60,9 +67,46 @@ root = Path(sys.argv[1])
 log = (root / "renewal.log").read_bytes()
 if not 0 < len(log) <= 65536 or re.search(rb"postgres(?:ql)?://|(?i:Bearer)\s+\S+|eyJ[a-zA-Z0-9_-]+\.", log):
     raise SystemExit("Malformed or credential-shaped probe output refused")
-verify = re.search(rb"fresh pooled connection verified after initial credential expiration; replacement expires "
-                   rb"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)", log)
-passed = (sys.argv[4] == "0" and verify is not None
+require_temporary_write = os.environ.get("AGEFREIGHTER_HORIZON_P1_REFRESH_TEMPORARY_WRITE") == "1"
+
+
+def checked_timeline(log):
+    rows = re.findall(rb"(?m)^[ \t]*target_connection_test\.go:\d+: P1_RENEWAL_TIMELINE (\{[^\r\n]*\})$", log)
+    if len(rows) != 1:
+        return None
+
+    def utc_timestamp(value):
+        if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z", value):
+            raise ValueError("expected an RFC3339 UTC timestamp")
+        # Preserve nanosecond ordering across the expiry boundary.
+        whole, _, fraction = value[:-1].partition(".")
+        return dt.datetime.fromisoformat(whole), fraction.ljust(9, "0")
+
+    try:
+        value = json.loads(rows[0])
+        initial, expiry, observed, renewed, replacement = (
+            utc_timestamp(value[key]) for key in ("initialSessionAtUtc", "initialExpiryUtc",
+                "replacementObservedAtUtc", "renewedSessionAtUtc", "replacementExpiryUtc")
+        )
+        admitted = utc_timestamp(os.environ["AGEFREIGHTER_HORIZON_P1_REFRESH_INITIAL_EXPIRY_UTC"])
+        cutoff, fraction = utc_timestamp(os.environ["AGEFREIGHTER_HORIZON_P1_REFRESH_DEADLINE_UTC"])
+        cutoff = (cutoff - dt.timedelta(minutes=1), fraction)
+        if (expiry == admitted and initial < expiry <= observed <= renewed < min(replacement, cutoff)
+                and value["initialTlsVersion"] in (0x0303, 0x0304)
+                and value["renewedTlsVersion"] in (0x0303, 0x0304)):
+            before_pid, after_pid = value["initialBackendPid"], value["renewedBackendPid"]
+            if type(before_pid) is not int or type(after_pid) is not int or min(before_pid, after_pid) <= 0 or before_pid == after_pid:
+                return None
+            if require_temporary_write != ("temporaryWriteVerifiedAtUtc" in value):
+                return None
+            if not require_temporary_write or renewed <= utc_timestamp(value["temporaryWriteVerifiedAtUtc"]) < min(replacement, cutoff):
+                return value
+    except (ValueError, KeyError, TypeError, OverflowError):
+        pass
+    return None
+
+timeline = checked_timeline(log)
+passed = (sys.argv[4] == "0" and timeline is not None
           and b"--- PASS: TestHorizonDBP1ManagedIdentityRenewalIntegration" in log and b"--- SKIP" not in log)
 with (root / "build" / "renewal.test").open("rb") as binary:
     binary_hash = hashlib.file_digest(binary, "sha256").hexdigest()
@@ -73,10 +117,14 @@ proof = {
     "initialExpiryUtc": os.environ["AGEFREIGHTER_HORIZON_P1_REFRESH_INITIAL_EXPIRY_UTC"],
     "logSha256": hashlib.sha256(log).hexdigest(),
     "outcome": "passed" if passed else "failed",
-    "coverage": "live same-identity renewal only, no migration",
+    "coverage": ("live same-identity renewal and committed temporary row, no migration" if require_temporary_write
+                 else "live same-identity renewal only, no migration"),
 }
 if passed:
-    proof.update(replacementExpiryUtc=verify[1].decode("ascii"), verifiedTLS=True, readOnly=True, newBackend=True)
+    proof.update(replacementExpiryUtc=timeline["replacementExpiryUtc"], timeline=timeline,
+                 verifiedTLS=True, readOnly=not require_temporary_write, newBackend=True)
+    if require_temporary_write:
+        proof["temporaryWriteVerified"] = True
 with (root / "renewal-proof.json").open("x") as f:
     json.dump(proof, f, sort_keys=True)
     f.write("\n")
@@ -95,7 +143,8 @@ imds = ("http://169.254.169.254/metadata/identity/oauth2/token?"
         "api-version=2018-02-01&resource=https%3A%2F%2Fstorage.azure.com%2F")
 with http.open(urllib.request.Request(imds, headers={"Metadata": "true"}), timeout=15) as result:
     token = json.load(result)["access_token"]
-blob = "afhs-20261118/p1-csv/" + sys.argv[3] + "/credential-renewal.json"
+name = "credential-renewal-temporary-write.json" if require_temporary_write else "credential-renewal.json"
+blob = "afhs-20261118/p1-csv/" + sys.argv[3] + "/" + name
 url = "https://" + host + "/qualification/" + blob
 headers = {"Authorization": "Bearer " + token, "x-ms-version": "2023-11-03",
            "x-ms-date": dt.datetime.now(dt.timezone.utc).strftime("%a, %d %b %Y %H:%M:%S GMT")}

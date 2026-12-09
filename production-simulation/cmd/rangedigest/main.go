@@ -121,6 +121,7 @@ func runCompare(args []string, stdout, stderr io.Writer) error {
 	flags.SetOutput(stderr)
 	expectedPath := flags.String("expected", "", "fixture digest manifest")
 	actualPath := flags.String("actual", "", "target digest manifest")
+	gremlin := flags.Bool("gremlin", false, "compare partition-qualified Gremlin target manifests")
 	output := flags.String("output", "", "optional new comparison JSON")
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -135,7 +136,11 @@ func runCompare(args []string, stdout, stderr io.Writer) error {
 	if err := readJSON(*actualPath, &actual); err != nil {
 		return err
 	}
-	comparison, compareErr := rangedigest.Compare(expected, actual)
+	compare := rangedigest.Compare
+	if *gremlin {
+		compare = rangedigest.CompareGremlinTarget
+	}
+	comparison, compareErr := compare(expected, actual)
 	if *output != "" {
 		if err := writeNewJSON(*output, comparison); err != nil {
 			return err
@@ -219,5 +224,5 @@ func usage(writer io.Writer) {
 	fmt.Fprintln(writer, "usage: rangedigest fixture --manifest PATH --output NEW_PATH [--range-rows N]")
 	fmt.Fprintln(writer, "       rangedigest target --manifest PATH --job-id UUID --dsn-env NAME --output NEW_PATH [--range-rows N]")
 	fmt.Fprintln(writer, "       fixture/target: [--append-manifest PATH] [--upsert-manifest PATH] [--gremlin]; scenario targets require --scale")
-	fmt.Fprintln(writer, "       rangedigest compare --expected PATH --actual PATH [--output NEW_PATH]")
+	fmt.Fprintln(writer, "       rangedigest compare --expected PATH --actual PATH [--gremlin] [--output NEW_PATH]")
 }

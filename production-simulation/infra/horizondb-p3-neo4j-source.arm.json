@@ -1,0 +1,298 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "_generator": {
+      "name": "bicep",
+      "version": "0.49.2.45890",
+      "templateHash": "6512319175774091106"
+    }
+  },
+  "parameters": {
+    "wave": {
+      "type": "string",
+      "minLength": 12,
+      "maxLength": 12,
+      "metadata": {
+        "description": "Exact wave ID from the reviewed lease, in YYYYMMDD-wNN format."
+      }
+    },
+    "source": {
+      "type": "string",
+      "allowedValues": [
+        "neo4j44",
+        "neo4j526"
+      ],
+      "metadata": {
+        "description": "Source engine staged onto the detached data disk."
+      }
+    },
+    "targetMajor": {
+      "type": "int",
+      "allowedValues": [
+        17,
+        18
+      ],
+      "metadata": {
+        "description": "PostgreSQL major version for the paired HorizonDB writer lane."
+      }
+    },
+    "leaseId": {
+      "type": "string",
+      "metadata": {
+        "description": "Exact lease tag also present on the disposable resource group."
+      }
+    },
+    "sshPublicKey": {
+      "type": "string",
+      "metadata": {
+        "description": "Approved SSH public key; the source NIC remains private and has no outbound path."
+      }
+    },
+    "administratorUsername": {
+      "type": "string",
+      "defaultValue": "azureuser",
+      "metadata": {
+        "description": "Local Linux account for Azure VM provisioning. Password authentication is disabled."
+      }
+    },
+    "fallbackShutdownTime": {
+      "type": "string",
+      "metadata": {
+        "description": "Fallback daily VM auto-shutdown time in UTC (HHmm)."
+      }
+    },
+    "customDataBase64": {
+      "type": "securestring",
+      "metadata": {
+        "description": "Cloud-init payload that verifies and mounts the pre-seeded data disk."
+      }
+    }
+  },
+  "variables": {
+    "location": "japaneast",
+    "major": "[string(parameters('targetMajor'))]",
+    "workerName": "[format('afhp2-{0}-{1}-pg{2}', parameters('wave'), parameters('source'), variables('major'))]",
+    "sourceName": "[format('{0}-source', variables('workerName'))]",
+    "retained": "rg-agefreighter-horizon-tiny-20261118",
+    "subnetPrefix": "[if(equals(parameters('source'), 'neo4j44'), if(equals(parameters('targetMajor'), 17), '10.86.2.32/28', '10.86.2.48/28'), if(equals(parameters('targetMajor'), 17), '10.86.2.64/28', '10.86.2.80/28'))]",
+    "sourcePrivateIP": "[if(equals(parameters('source'), 'neo4j44'), if(equals(parameters('targetMajor'), 17), '10.86.2.36', '10.86.2.52'), if(equals(parameters('targetMajor'), 17), '10.86.2.68', '10.86.2.84'))]",
+    "vmSize": "[if(equals(parameters('source'), 'neo4j44'), 'Standard_E8bds_v5', 'Standard_E16bds_v5')]",
+    "tags": {
+      "application": "agefreighter",
+      "campaign": "afhs-20261118",
+      "phase": "p2",
+      "source": "[parameters('source')]",
+      "targetMajor": "[variables('major')]",
+      "waveId": "[parameters('wave')]",
+      "qualificationLease": "[parameters('leaseId')]",
+      "CostControl": "Ignore"
+    }
+  },
+  "resources": [
+    {
+      "type": "Microsoft.Network/networkSecurityGroups",
+      "apiVersion": "2024-07-01",
+      "name": "[format('{0}-nsg', variables('sourceName'))]",
+      "location": "[variables('location')]",
+      "tags": "[variables('tags')]",
+      "properties": {
+        "securityRules": [
+          {
+            "name": "AllowVnetSourcePort",
+            "properties": {
+              "access": "Allow",
+              "direction": "Inbound",
+              "priority": 100,
+              "protocol": "Tcp",
+              "sourceAddressPrefix": "VirtualNetwork",
+              "sourcePortRange": "*",
+              "destinationAddressPrefix": "[variables('sourcePrivateIP')]",
+              "destinationPortRanges": [
+                "22",
+                "7687"
+              ]
+            }
+          },
+          {
+            "name": "DenyAllInbound",
+            "properties": {
+              "access": "Deny",
+              "direction": "Inbound",
+              "priority": 200,
+              "protocol": "*",
+              "sourceAddressPrefix": "*",
+              "sourcePortRange": "*",
+              "destinationAddressPrefix": "*",
+              "destinationPortRange": "*"
+            }
+          },
+          {
+            "name": "DenyInternetOutbound",
+            "properties": {
+              "access": "Deny",
+              "direction": "Outbound",
+              "priority": 100,
+              "protocol": "*",
+              "sourceAddressPrefix": "*",
+              "sourcePortRange": "*",
+              "destinationAddressPrefix": "Internet",
+              "destinationPortRange": "*"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "Microsoft.Network/networkInterfaces",
+      "apiVersion": "2024-07-01",
+      "name": "[format('{0}-nic', variables('sourceName'))]",
+      "location": "[variables('location')]",
+      "tags": "[variables('tags')]",
+      "properties": {
+        "enableAcceleratedNetworking": true,
+        "networkSecurityGroup": {
+          "id": "[resourceId('Microsoft.Network/networkSecurityGroups', format('{0}-nsg', variables('sourceName')))]"
+        },
+        "ipConfigurations": [
+          {
+            "name": "private",
+            "properties": {
+              "privateIPAllocationMethod": "Static",
+              "privateIPAddress": "[variables('sourcePrivateIP')]",
+              "subnet": {
+                "id": "[extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', subscription().subscriptionId, variables('retained')), 'Microsoft.Network/virtualNetworks/subnets', 'afht-20261118-vnet', variables('sourceName'))]"
+              }
+            }
+          }
+        ]
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/networkSecurityGroups', format('{0}-nsg', variables('sourceName')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Compute/virtualMachines",
+      "apiVersion": "2026-04-01",
+      "name": "[variables('sourceName')]",
+      "location": "[variables('location')]",
+      "zones": [
+        "1"
+      ],
+      "tags": "[variables('tags')]",
+      "properties": {
+        "hardwareProfile": {
+          "vmSize": "[variables('vmSize')]"
+        },
+        "diagnosticsProfile": {
+          "bootDiagnostics": {
+            "enabled": true
+          }
+        },
+        "networkProfile": {
+          "networkInterfaces": [
+            {
+              "id": "[resourceId('Microsoft.Network/networkInterfaces', format('{0}-nic', variables('sourceName')))]"
+            }
+          ]
+        },
+        "osProfile": {
+          "adminUsername": "[parameters('administratorUsername')]",
+          "computerName": "[variables('sourceName')]",
+          "customData": "[parameters('customDataBase64')]",
+          "allowExtensionOperations": false,
+          "linuxConfiguration": {
+            "disablePasswordAuthentication": true,
+            "provisionVMAgent": false,
+            "ssh": {
+              "publicKeys": [
+                {
+                  "keyData": "[parameters('sshPublicKey')]",
+                  "path": "[format('/home/{0}/.ssh/authorized_keys', parameters('administratorUsername'))]"
+                }
+              ]
+            }
+          }
+        },
+        "securityProfile": {
+          "securityType": "TrustedLaunch",
+          "encryptionAtHost": true,
+          "uefiSettings": {
+            "secureBootEnabled": true,
+            "vTpmEnabled": true
+          }
+        },
+        "storageProfile": {
+          "diskControllerType": "SCSI",
+          "osDisk": {
+            "name": "[format('{0}-os', variables('sourceName'))]",
+            "caching": "ReadWrite",
+            "createOption": "FromImage",
+            "deleteOption": "Delete",
+            "diskSizeGB": 128,
+            "managedDisk": {
+              "storageAccountType": "Premium_LRS"
+            }
+          },
+          "dataDisks": [
+            {
+              "lun": 0,
+              "name": "[format('{0}-source-data', variables('workerName'))]",
+              "caching": "None",
+              "createOption": "Attach",
+              "deleteOption": "Detach",
+              "managedDisk": {
+                "id": "[resourceId('Microsoft.Compute/disks', format('{0}-source-data', variables('workerName')))]"
+              }
+            }
+          ],
+          "imageReference": {
+            "publisher": "Canonical",
+            "offer": "ubuntu-24_04-lts",
+            "sku": "server",
+            "version": "24.04.202610250"
+          }
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/networkInterfaces', format('{0}-nic', variables('sourceName')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.DevTestLab/schedules",
+      "apiVersion": "2018-09-15",
+      "name": "[format('shutdown-computevm-{0}', variables('sourceName'))]",
+      "location": "[variables('location')]",
+      "tags": "[variables('tags')]",
+      "properties": {
+        "status": "Enabled",
+        "taskType": "ComputeVmShutdownTask",
+        "dailyRecurrence": {
+          "time": "[parameters('fallbackShutdownTime')]"
+        },
+        "timeZoneId": "UTC",
+        "targetResourceId": "[resourceId('Microsoft.Compute/virtualMachines', variables('sourceName'))]",
+        "notificationSettings": {
+          "status": "Disabled"
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Compute/virtualMachines', variables('sourceName'))]"
+      ]
+    }
+  ],
+  "outputs": {
+    "sourceVmResourceId": {
+      "type": "string",
+      "value": "[resourceId('Microsoft.Compute/virtualMachines', variables('sourceName'))]"
+    },
+    "sourceSubnetPrefix": {
+      "type": "string",
+      "value": "[variables('subnetPrefix')]"
+    },
+    "sourcePrivateIp": {
+      "type": "string",
+      "value": "[variables('sourcePrivateIP')]"
+    }
+  }
+}

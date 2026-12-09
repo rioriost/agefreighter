@@ -10,7 +10,19 @@ func CompareCSV(expected, actual Manifest) (Comparison, error) {
 	return compareManifests(expected, actual, CanonicalVersion, "csv")
 }
 
+func ComparePostgreSQL(expected, actual Manifest) (Comparison, error) {
+	return compareManifests(expected, actual, CanonicalVersion, "postgresql")
+}
+
+func CompareNeo4j(expected, actual Manifest) (Comparison, error) {
+	return compareManifests(expected, actual, CanonicalVersion, "neo4j")
+}
+
 func compareManifests(expected, actual Manifest, canonicalVersion, actualRole string) (Comparison, error) {
+	return compareManifestRoles(expected, actual, canonicalVersion, "fixture", actualRole)
+}
+
+func compareManifestRoles(expected, actual Manifest, canonicalVersion, expectedRole, actualRole string) (Comparison, error) {
 	result := Comparison{
 		Status: "fail", FixtureRoot: expected.FixtureRoot,
 		ExpectedRoot: expected.RootSHA256, ActualRoot: actual.RootSHA256,
@@ -25,7 +37,7 @@ func compareManifests(expected, actual Manifest, canonicalVersion, actualRole st
 		expected.CanonicalVersion != canonicalVersion || actual.CanonicalVersion != canonicalVersion {
 		return fail("manifest version")
 	}
-	if expected.Source != "fixture" || actual.Source != actualRole {
+	if expected.Source != expectedRole || actual.Source != actualRole {
 		return fail("manifest source roles")
 	}
 	if expected.FixtureRoot != actual.FixtureRoot {

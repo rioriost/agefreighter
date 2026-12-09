@@ -27,15 +27,25 @@ each migration run. The scripts reject live operations unless
 | `configs` | Static jobs and reviewed discovery snapshots for both Neo4j versions |
 | `infra` | Review-only Azure deployment contract and parameters |
 | `scripts` | Safe entry points for validation, generation, and live runs |
-| `results/summaries` | Small reviewed result summaries suitable for Git |
+| `results/summaries` | Small reviewed result summaries for Azure Database for PostgreSQL Flexible Server |
+| [`results/horizondb`](results/horizondb/README.md) | Small reviewed result summaries for Azure HorizonDB (`tiny`, `P0`, `P1`, `P2`, `P3`) |
 
-Completed live-phase reports:
+Completed live-phase reports (Azure Database for PostgreSQL Flexible Server, PostgreSQL 18 + AGE 1.7):
 
 - [P0 result](results/summaries/p0-20260829.md)
 - [P1 result](results/summaries/p1-20260830.md)
 - [P2 result](results/summaries/p2-20260830.md)
 - [P3 result](results/summaries/p3-20260831.md)
 - [P3 chronological record](results/summaries/p3-progress.md)
+
+Completed live-phase reports (Azure HorizonDB, PostgreSQL 17.11 & 18.6 + AGE 1.8.0):
+
+- [HorizonDB qualification index](results/horizondb/README.md)
+- [Tiny result (`12/12` routes)](results/horizondb/tiny-20261118.md)
+- [P0 result (`60/60` cases across `12/12` routes)](results/horizondb/p0-20261119.md)
+- [P1 result (`60/60` cases across `12/12` routes + credential renewal)](results/horizondb/p1-20261123.md)
+- [P2 result (`62/62` cases across `12/12` routes)](results/horizondb/p2-20261207.md)
+- [P3 result (`4/4` Neo4j 4.4.48 / 5.26.30 × PG17 / PG18 lanes)](results/horizondb/p3-20261209.md)
 
 Generated CSV, secrets, database dumps, and raw telemetry must not be committed.
 They belong under `work/` or `results/raw/`, both of which are ignored.

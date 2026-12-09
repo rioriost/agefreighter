@@ -32,12 +32,6 @@ jobs:
             container_config: neo4j526-v2
         target:
           - age: "1.6.0"
-            postgresql: "14"
-            image: apache/age@sha256:d840e88fdc3ba9f60b6beeccec4576f66b73081c69d1f4d794bbde67c69bcb57
-          - age: "1.6.0"
-            postgresql: "15"
-            image: apache/age@sha256:bd653255f4b9449c3f52bac3849524069cf83a6d867a25b1fc6d8535171498b7
-          - age: "1.6.0"
             postgresql: "16"
             image: apache/age@sha256:16aa423d20a31aed36a3313244bf7aa00731325862f20ed584510e381f2feaed
           - age: "1.6.0"

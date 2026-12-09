@@ -435,12 +435,7 @@ func TestHorizonDBP1CSVSourcePreflight(t *testing.T) {
 
 func p1SecretDir(t *testing.T) string {
 	t.Helper()
-	mounts, mountsErr := os.ReadFile("/proc/mounts")
-	swaps, swapsErr := os.ReadFile("/proc/swaps")
-	if mountsErr != nil || swapsErr != nil || !strings.Contains("\n"+string(mounts), "\ntmpfs /dev/shm tmpfs ") ||
-		strings.Contains(strings.TrimSpace(string(swaps)), "\n") {
-		t.Fatal("require a tmpfs credential path with swap disabled; never put the DSN in an OS-disk snapshot")
-	}
+	requireHorizonTmpfs(t)
 	dir, err := os.MkdirTemp("/dev/shm", "agefreighter-p1-")
 	if err != nil {
 		t.Fatal(err)
@@ -451,6 +446,16 @@ func p1SecretDir(t *testing.T) string {
 		}
 	})
 	return dir
+}
+
+func requireHorizonTmpfs(t *testing.T) {
+	t.Helper()
+	mounts, mountsErr := os.ReadFile("/proc/mounts")
+	swaps, swapsErr := os.ReadFile("/proc/swaps")
+	if mountsErr != nil || swapsErr != nil || !strings.Contains("\n"+string(mounts), "\ntmpfs /dev/shm tmpfs ") ||
+		strings.Contains(strings.TrimSpace(string(swaps)), "\n") {
+		t.Fatal("require a tmpfs credential path with swap disabled; never put the DSN in an OS-disk snapshot")
+	}
 }
 
 func p1Scenario(paths map[string]string, name string) rangedigest.Scenario {
@@ -473,6 +478,10 @@ func p1Graph(a p1Admission, c p1Case) string {
 }
 
 func validateP1Commit(c p1Case, id string, active int64, before, stored meta.Job, result app.LoadResult) error {
+	return validateHorizonCommit(c, id, active, before, stored, result, c.rows/4, c.rows/2)
+}
+
+func validateHorizonCommit(c p1Case, id string, active int64, before, stored meta.Job, result app.LoadResult, faultMin, faultMax int64) error {
 	if result.JobID != id || stored.ID != id || stored.Status != meta.JobCommitted || result.Status != meta.JobCommitted ||
 		stored.CommittedRows != c.rows || stored.RejectedRows != 0 || stored.SourceRejectedRows != 0 ||
 		result.Metrics.BatchesFailed != 0 || result.Metrics.BatchesCommitted == 0 || stored.GraphGenerationID <= 0 ||
@@ -482,8 +491,8 @@ func validateP1Commit(c p1Case, id string, active int64, before, stored meta.Job
 		return errors.New("case did not commit exactly the expected rows and checkpoints without rejects")
 	}
 	if c.recovery {
-		if before.ID != id || before.Status == meta.JobCommitted || before.CommittedRows < c.rows/4 ||
-			before.CommittedRows >= c.rows/2 || before.NextBatchID <= 1 || before.ResumeToken == "" ||
+		if before.ID != id || before.Status == meta.JobCommitted || before.CommittedRows < faultMin ||
+			before.CommittedRows >= faultMax || before.NextBatchID <= 1 || before.ResumeToken == "" ||
 			stored.NextBatchID <= before.NextBatchID || stored.ResumeToken == before.ResumeToken ||
 			stored.GraphGenerationID != before.GraphGenerationID || before.ConfigFingerprint == "" ||
 			stored.ConfigFingerprint != before.ConfigFingerprint || stored.GraphGenerationID == active {
@@ -496,7 +505,40 @@ func validateP1Commit(c p1Case, id string, active int64, before, stored meta.Job
 	return nil
 }
 
+type horizonCSVControls struct {
+	observe             func(context.Context) error
+	network             *p2CSVProxy
+	cosmosSource        *p2CosmosSourceProxy
+	sourceFault         *p2Neo4jSourceFault
+	recoveredAt         *time.Time
+	liveRSS             bool
+	checkpoint          func(context.Context, meta.Job) error
+	allowedExit         func(error) bool
+	faultCeilingPercent int64
+}
+
+func (c horizonCSVControls) faultWindow(rows int64) (int64, int64) {
+	if c.network != nil {
+		return rows * p2TargetFaultFloor / 100, rows * p2TargetFaultCeiling / 100
+	}
+	if c.sourceFault != nil || c.cosmosSource != nil {
+		return rows * p2Neo4jSourceFloor / 100, rows * p2Neo4jSourceCeiling / 100
+	}
+	if c.faultCeilingPercent > 0 {
+		return rows / 4, rows * c.faultCeilingPercent / 100
+	}
+	return rows / 4, rows / 2
+}
+
 func runP1Process(t *testing.T, ctx context.Context, conn *pgx.Conn, a p1Admission, c p1Case, path, id string, resume bool, previous meta.Job) meta.Job {
+	return runHorizonCSVProcess(t, ctx, conn, a.Output, c, path, id, resume, previous,
+		"^TestHorizonDBP1CSVWorker$", []string{"AGEFREIGHTER_HORIZON_P1_WORKER=" + c.name,
+			"AGEFREIGHTER_HORIZON_P1_JOB_ID=" + id, fmt.Sprintf("AGEFREIGHTER_HORIZON_P1_WORKER_RESUME=%t", resume)}, horizonCSVControls{})
+}
+
+func runHorizonCSVProcess(t *testing.T, ctx context.Context, conn *pgx.Conn, evidence string, c p1Case,
+	path, id string, resume bool, previous meta.Job, selector string, env []string, controls horizonCSVControls,
+) meta.Job {
 	t.Helper()
 	step := c.name
 	if c.recovery && !resume {
@@ -506,7 +548,7 @@ func runP1Process(t *testing.T, ctx context.Context, conn *pgx.Conn, a p1Admissi
 	if err != nil {
 		t.Fatal(err)
 	}
-	log, err := os.OpenFile(filepath.Join(a.Output, step+"-progress.jsonl"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	log, err := os.OpenFile(filepath.Join(evidence, step+"-progress.jsonl"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -516,31 +558,51 @@ func runP1Process(t *testing.T, ctx context.Context, conn *pgx.Conn, a p1Admissi
 		}
 	}()
 	start := time.Now()
-	child := exec.CommandContext(ctx, binary, "-test.run=^TestHorizonDBP1CSVWorker$", "-test.v")
-	child.Env = append(os.Environ(), "AGEFREIGHTER_HORIZON_P1_WORKER="+c.name,
-		"AGEFREIGHTER_HORIZON_P1_JOB_ID="+id, fmt.Sprintf("AGEFREIGHTER_HORIZON_P1_WORKER_RESUME=%t", resume))
+	if resume && controls.recoveredAt != nil &&
+		(controls.recoveredAt.IsZero() || start.Sub(*controls.recoveredAt) >= 15*time.Minute) {
+		t.Fatal("resume is outside the fifteen-minute recovery window")
+	}
+	child := exec.CommandContext(ctx, binary, "-test.run="+selector, "-test.v")
+	faultMin, faultMax := controls.faultWindow(c.rows)
+	if controls.network != nil {
+		child = controls.network.command(ctx, child.Args)
+		env = append(env, "GODEBUG=netdns=go")
+	} else if controls.cosmosSource != nil {
+		child = controls.cosmosSource.command(ctx, child.Args)
+		env = append(env, "GODEBUG=netdns=go")
+	}
+	child.Env = append(os.Environ(), env...)
 	child.Stdout, child.Stderr = t.Output(), t.Output()
 	if err := child.Start(); err != nil {
 		t.Fatal(err)
 	}
+	resumeStarted := time.Now().UTC()
 	done := make(chan error, 1)
 	go func() { done <- child.Wait() }()
-	reaped, killed := false, false
+	reaped, interrupted := false, false
 	defer func() {
 		if !reaped {
 			_ = child.Process.Kill()
 			<-done
 		}
 	}()
+	if resume && controls.recoveredAt != nil {
+		writeTinyJSON(t, filepath.Join(evidence, "resume-restart.json"), map[string]any{
+			"jobId": id, "generation": previous.GraphGenerationID, "checkpoint": previous.ResumeToken,
+			"restoredAtUtc": *controls.recoveredAt, "resumedAtUtc": resumeStarted,
+		})
+	}
 	progress := json.NewEncoder(log)
 	interval := 15 * time.Second
-	if c.recovery && !resume {
+	if c.recovery && !resume || controls.observe != nil || controls.checkpoint != nil {
 		interval = 500 * time.Millisecond
 	}
 	ticker := time.NewTimer(0)
 	defer ticker.Stop()
 	var fault meta.Job
+	var sourceArm p2Neo4jSourceArm
 	var injectedAt time.Time
+	var closedSockets int
 	lastSample, lastProgress := time.Time{}, start
 	sampledAt, sampledRows, sampledBytes := start, previous.CommittedRows, previous.CommittedBytes
 	tableExists := resume
@@ -554,7 +616,7 @@ func runP1Process(t *testing.T, ctx context.Context, conn *pgx.Conn, a p1Admissi
 			if !ok || usage.Maxrss <= 0 {
 				t.Fatal("loader process RSS is unavailable")
 			}
-			writeTinyJSON(t, filepath.Join(a.Output, step+"-process.json"), map[string]any{
+			writeTinyJSON(t, filepath.Join(evidence, step+"-process.json"), map[string]any{
 				"jobId": id, "wallMillis": time.Since(start).Milliseconds(), "maxRssKiB": usage.Maxrss,
 				"userMillis": child.ProcessState.UserTime().Milliseconds(), "systemMillis": child.ProcessState.SystemTime().Milliseconds(),
 				"blockInputs": usage.Inblock, "blockOutputs": usage.Oublock,
@@ -564,32 +626,98 @@ func runP1Process(t *testing.T, ctx context.Context, conn *pgx.Conn, a p1Admissi
 			}
 			if c.recovery && !resume {
 				wait, ok := child.ProcessState.Sys().(syscall.WaitStatus)
-				if !killed || err == nil || !ok || wait.Signal() != syscall.SIGKILL {
-					t.Fatal("worker exited without the required SIGKILL")
+				method := "SIGKILL"
+				if controls.network != nil {
+					method = p2TargetFaultName
+				} else if controls.cosmosSource != nil {
+					method = p2CosmosSourceFaultName
+				} else if controls.sourceFault != nil {
+					method = p2Neo4jSourceFaultName
 				}
+				validExit := wait.Signal() == syscall.SIGKILL
+				if controls.network != nil {
+					validExit = wait.ExitStatus() == p2CSVFaultExit && closedSockets > 0
+				} else if controls.cosmosSource != nil {
+					validExit = wait.ExitStatus() == p2Neo4jSourceFaultExit &&
+						(closedSockets > 0 || controls.cosmosSource.deniedCount() > 0)
+				} else if controls.sourceFault != nil {
+					validExit = wait.ExitStatus() == p2Neo4jSourceFaultExit
+				}
+				if !interrupted || err == nil || !ok || !validExit {
+					t.Fatalf("worker exited without the required %s fault", method)
+				}
+				ready := time.Now().UTC()
 				stored, err := app.Status(ctx, path, id)
 				if err != nil {
 					p1DatabaseFailure(t, "durable recovery checkpoint", err)
 				}
-				if stored.Status != meta.JobRunning || stored.CommittedRows < fault.CommittedRows ||
-					stored.CommittedRows >= c.rows/2 || stored.NextBatchID < fault.NextBatchID || stored.ResumeToken == "" {
-					t.Fatal("durable killed-worker checkpoint differs")
+				allowFailed := controls.network != nil || controls.cosmosSource != nil || controls.sourceFault != nil
+				if (stored.Status != meta.JobRunning && (!allowFailed || stored.Status != meta.JobFailed)) ||
+					stored.CommittedRows < fault.CommittedRows || stored.CommittedRows >= faultMax ||
+					stored.NextBatchID < fault.NextBatchID || stored.ResumeToken == "" {
+					t.Fatal("durable interrupted-worker checkpoint differs")
 				}
-				writeTinyJSON(t, filepath.Join(a.Output, "resume-fault.json"), map[string]any{
+				receipt := map[string]any{
 					"jobId": id, "signal": "SIGKILL", "committedBeforeKill": fault.CommittedRows,
 					"injectedAtUtc":        injectedAt,
 					"durableCommittedRows": stored.CommittedRows, "durableNextBatch": stored.NextBatchID,
 					"durableCheckpoint": stored.ResumeToken, "generation": stored.GraphGenerationID,
-				})
+				}
+				if controls.network != nil {
+					denied := controls.network.restore()
+					delete(receipt, "signal")
+					delete(receipt, "committedBeforeKill")
+					receipt["fault"] = method
+					receipt["committedBeforeInterruption"] = fault.CommittedRows
+					receipt["closedConnections"], receipt["rejectedConnections"] = closedSockets, denied
+					ready = time.Now().UTC()
+					receipt["restoredAtUtc"] = ready
+				} else if controls.cosmosSource != nil {
+					denied := controls.cosmosSource.restore()
+					delete(receipt, "signal")
+					delete(receipt, "committedBeforeKill")
+					receipt["fault"] = method
+					receipt["committedBeforeInterruption"] = fault.CommittedRows
+					receipt["closedConnections"], receipt["rejectedConnections"] = closedSockets, denied
+					ready = time.Now().UTC()
+					receipt["restoredAtUtc"] = ready
+				}
+				faultPath := filepath.Join(evidence, "resume-fault.json")
+				if controls.sourceFault != nil {
+					delete(receipt, "signal")
+					delete(receipt, "committedBeforeKill")
+					ready = controls.sourceFault.finish(t, ctx, evidence, sourceArm, stored, receipt)
+					p2PostgresSyncJSON(t, faultPath, receipt)
+				} else {
+					writeTinyJSON(t, faultPath, receipt)
+				}
+				if controls.recoveredAt != nil {
+					*controls.recoveredAt = ready
+				}
 				return stored
 			}
-			if err != nil {
-				t.Fatalf("P1 worker failed: %v", err)
+			if err != nil && (controls.allowedExit == nil || !controls.allowedExit(err)) {
+				t.Fatalf("HorizonDB worker failed: %v", err)
 			}
 			return meta.Job{}
 		case <-ticker.C:
-			if killed {
+			if interrupted {
+				if time.Since(injectedAt) >= 10*time.Minute {
+					t.Fatal("loader did not exit within ten minutes of fault injection")
+				}
+				ticker.Reset(time.Second)
 				continue
+			}
+			var rss int64
+			if controls.liveRSS {
+				var rssErr error
+				rss, rssErr = readP2WorkerPeakRSS(child.Process.Pid)
+				if rssErr != nil {
+					t.Fatal(rssErr)
+				}
+				if rss > p1MaxRSSKiB {
+					t.Fatal("live loader exceeded 2 GiB peak RSS")
+				}
 			}
 			var current meta.Job
 			queryCtx, stop := context.WithTimeout(ctx, 30*time.Second)
@@ -598,10 +726,17 @@ func runP1Process(t *testing.T, ctx context.Context, conn *pgx.Conn, a p1Admissi
 				err = conn.QueryRow(queryCtx, `SELECT to_regclass('agefreighter_meta.load_job') IS NOT NULL`).Scan(&tableExists)
 			}
 			if err == nil && tableExists {
-				err = conn.QueryRow(queryCtx, `SELECT status,committed_rows,committed_bytes,next_batch_id,resume_token,rejected_rows,source_rejected_rows
+				err = conn.QueryRow(queryCtx, `SELECT status,committed_rows,committed_bytes,next_batch_id,resume_token,rejected_rows,source_rejected_rows,
+					config_fingerprint::text, COALESCE(graph_generation_id, 0)
 					FROM agefreighter_meta.load_job WHERE job_id=$1::uuid`, id).
 					Scan(&current.Status, &current.CommittedRows, &current.CommittedBytes, &current.NextBatchID, &current.ResumeToken,
-						&current.RejectedRows, &current.SourceRejectedRows)
+						&current.RejectedRows, &current.SourceRejectedRows, &current.ConfigFingerprint, &current.GraphGenerationID)
+			}
+			if (err == nil || errors.Is(err, pgx.ErrNoRows)) && controls.observe != nil {
+				if observeErr := controls.observe(queryCtx); observeErr != nil {
+					stop()
+					t.Fatal(observeErr)
+				}
 			}
 			stop()
 			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -621,13 +756,17 @@ func runP1Process(t *testing.T, ctx context.Context, conn *pgx.Conn, a p1Admissi
 			}
 			if now.Sub(lastSample) >= 15*time.Second {
 				elapsed := now.Sub(sampledAt).Seconds()
-				if err := progress.Encode(map[string]any{
+				sample := map[string]any{
 					"atUtc": now.UTC(), "jobId": id, "status": current.Status, "committedRows": current.CommittedRows,
 					"nextBatchId": current.NextBatchID, "checkpoint": current.ResumeToken, "committedBytes": current.CommittedBytes,
 					"recordsPerSecond": float64(current.CommittedRows-sampledRows) / elapsed,
 					"bytesPerSecond":   float64(current.CommittedBytes-sampledBytes) / elapsed,
 					"rejectedRows":     current.RejectedRows, "sourceRejectedRows": current.SourceRejectedRows,
-				}); err != nil {
+				}
+				if controls.liveRSS && rss > 0 {
+					sample["sampledMaxRssKiB"] = rss
+				}
+				if err := progress.Encode(sample); err != nil {
 					t.Fatal(err)
 				}
 				lastSample = now
@@ -636,15 +775,26 @@ func runP1Process(t *testing.T, ctx context.Context, conn *pgx.Conn, a p1Admissi
 			if current.RejectedRows != 0 || current.SourceRejectedRows != 0 {
 				t.Fatal("P1 worker reported a rejected record")
 			}
-			if c.recovery && !resume && current.CommittedRows >= c.rows/4 {
-				if current.Status != meta.JobRunning || current.CommittedRows >= c.rows/2 ||
-					current.NextBatchID <= 1 || current.ResumeToken == "" {
-					t.Fatal("missed the eligible 25-50% durable fault checkpoint")
-				}
-				if err := child.Process.Kill(); err != nil {
+			if controls.checkpoint != nil {
+				if err := controls.checkpoint(ctx, current); err != nil {
 					t.Fatal(err)
 				}
-				killed, fault, injectedAt = true, current, now.UTC()
+			}
+			if c.recovery && !resume && current.CommittedRows >= faultMin {
+				if current.Status != meta.JobRunning || current.CommittedRows >= faultMax ||
+					current.NextBatchID <= 1 || current.ResumeToken == "" {
+					t.Fatal("missed the eligible durable fault checkpoint")
+				}
+				if controls.network != nil {
+					closedSockets = controls.network.interrupt()
+				} else if controls.cosmosSource != nil {
+					closedSockets = controls.cosmosSource.interrupt()
+				} else if controls.sourceFault != nil {
+					sourceArm = controls.sourceFault.arm(t, evidence, id, current, now.UTC())
+				} else if err := child.Process.Kill(); err != nil {
+					t.Fatal(err)
+				}
+				interrupted, fault, injectedAt = true, current, now.UTC()
 			}
 			ticker.Reset(interval)
 		}
@@ -728,6 +878,10 @@ func TestHorizonDBP1CSVWorker(t *testing.T) {
 }
 
 func startP1Credentials(t *testing.T, ctx context.Context, cancelPilot context.CancelFunc, a p1Admission, path string) func() {
+	return startHorizonCredentials(t, ctx, cancelPilot, a, a.database(), p1Role, path)
+}
+
+func startHorizonCredentials(t *testing.T, ctx context.Context, cancelPilot context.CancelFunc, a p1Admission, database, role, path string) func() {
 	t.Helper()
 	credential, err := azidentity.NewManagedIdentityCredential(&azidentity.ManagedIdentityCredentialOptions{
 		ID: azidentity.ClientID(a.IdentityClientID),
@@ -753,8 +907,8 @@ func startP1Credentials(t *testing.T, ctx context.Context, cancelPilot context.C
 		if !token.ExpiresOn.After(expires) {
 			return errors.New("managed identity replacement did not advance token expiry")
 		}
-		dsn := url.URL{Scheme: "postgresql", Host: a.Host + ":5432", Path: "/" + a.database(),
-			User: url.UserPassword(p1Role, token.Token), RawQuery: "sslmode=verify-full"}
+		dsn := url.URL{Scheme: "postgresql", Host: a.Host + ":5432", Path: "/" + database,
+			User: url.UserPassword(role, token.Token), RawQuery: "sslmode=verify-full"}
 		next, err := os.CreateTemp(filepath.Dir(path), "next-")
 		if err != nil {
 			return err

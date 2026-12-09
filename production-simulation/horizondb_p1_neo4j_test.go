@@ -151,21 +151,8 @@ func hashP1Neo4j(ctx context.Context, a p1Admission, exports map[string]portable
 		return evidence, err
 	}
 	defer driver.Close(context.Background())
-	writer := driver.NewSession(ctx, neo4j.SessionConfig{DatabaseName: "neo4j", AccessMode: neo4j.AccessModeWrite})
-	defer writer.Close(context.Background())
-	tx, err := writer.BeginTransaction(ctx)
-	if err != nil {
+	if err := requireNeo4jReadOnly(ctx, driver); err != nil {
 		return evidence, err
-	}
-	result, err := tx.Run(ctx, "CREATE (:P1ReadOnlyProbe)", nil)
-	if err == nil {
-		_, err = result.Consume(ctx)
-	}
-	rollbackErr := tx.Close(ctx)
-	var writeError *neo4j.Neo4jError
-	if !errors.As(err, &writeError) || (writeError.Code != "Neo.ClientError.General.ForbiddenOnReadOnlyDatabase" &&
-		writeError.Code != "Neo.ClientError.General.WriteOnReadOnlyAccessDatabase") {
-		return evidence, errors.Join(errors.New("Neo4j did not reject a write on the frozen fixture database"), err, rollbackErr)
 	}
 	evidence.ReadOnly = true
 	session := driver.NewSession(ctx, neo4j.SessionConfig{DatabaseName: "neo4j", AccessMode: neo4j.AccessModeRead, FetchSize: 2048})
@@ -176,23 +163,11 @@ func hashP1Neo4j(ctx context.Context, a p1Admission, exports map[string]portable
 		if err := configureP1Neo4jJob(&job, manifest, a, dataset); err != nil {
 			return evidence, err
 		}
-		queries := make(map[string]string, len(manifest.Tables))
-		for _, v := range job.Source.Neo4j.Vertices {
-			queries[v.Label] = v.Query
-		}
-		for _, e := range job.Source.Neo4j.Edges {
-			queries[e.Label] = e.Query
+		queries, err := requireNeo4jKeysets(ctx, session, &job.Source, manifest)
+		if err != nil {
+			return evidence, err
 		}
 		for _, table := range manifest.Tables {
-			operator := "NodeIndexSeekByRange"
-			if table.Kind == "edge" {
-				operator = "DirectedRelationshipIndexSeekByRange"
-			}
-			for _, key := range []any{nil, int64(0)} {
-				if err := requireP1Neo4jKeyset(ctx, session, queries[table.Name], operator, key); err != nil {
-					return evidence, err
-				}
-			}
 			rows, digest, err := digestP1Neo4jTable(ctx, session, queries[table.Name])
 			if err != nil {
 				return evidence, err
@@ -205,6 +180,48 @@ func hashP1Neo4j(ctx context.Context, a p1Admission, exports map[string]portable
 	}
 	evidence.IndexedKeysets = true
 	return evidence, nil
+}
+
+func requireNeo4jReadOnly(ctx context.Context, driver neo4j.Driver) error {
+	writer := driver.NewSession(ctx, neo4j.SessionConfig{DatabaseName: "neo4j", AccessMode: neo4j.AccessModeWrite})
+	defer writer.Close(context.Background())
+	tx, err := writer.BeginTransaction(ctx)
+	if err != nil {
+		return err
+	}
+	result, err := tx.Run(ctx, "CREATE (:P1ReadOnlyProbe)", nil)
+	if err == nil {
+		_, err = result.Consume(ctx)
+	}
+	rollbackErr := tx.Close(ctx)
+	var writeError *neo4j.Neo4jError
+	if !errors.As(err, &writeError) || (writeError.Code != "Neo.ClientError.General.ForbiddenOnReadOnlyDatabase" &&
+		writeError.Code != "Neo.ClientError.General.WriteOnReadOnlyAccessDatabase") {
+		return errors.Join(errors.New("Neo4j did not reject a write on the frozen fixture database"), err, rollbackErr)
+	}
+	return nil
+}
+
+func requireNeo4jKeysets(ctx context.Context, session neo4j.Session, source *config.Source, manifest portable.Manifest) (map[string]string, error) {
+	queries := make(map[string]string, len(manifest.Tables))
+	for _, v := range source.Neo4j.Vertices {
+		queries[v.Label] = v.Query
+	}
+	for _, e := range source.Neo4j.Edges {
+		queries[e.Label] = e.Query
+	}
+	for _, table := range manifest.Tables {
+		operator := "NodeIndexSeekByRange"
+		if table.Kind == "edge" {
+			operator = "DirectedRelationshipIndexSeekByRange"
+		}
+		for _, key := range []any{nil, int64(0)} {
+			if err := requireP1Neo4jKeyset(ctx, session, queries[table.Name], operator, key); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return queries, nil
 }
 
 func requireP1Neo4jKeyset(ctx context.Context, session neo4j.Session, query, seek string, afterKey any) error {

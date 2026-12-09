@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 
 	"github.com/jackc/pgx/v5"
 	fixturemodel "github.com/rioriost/agefreighter/production-simulation/internal/fixture"
@@ -95,6 +96,187 @@ func targetManifest(ctx context.Context, dsn, manifestPath, jobID string, rangeR
 	vertices := make(map[string]fixturemodel.VertexSpec, len(fixtureManifest.Plan.VertexSpecs))
 	for _, spec := range fixtureManifest.Plan.VertexSpecs {
 		vertices[spec.Label] = spec
+	}
+
+	if unorderedPhase == "" {
+		workerCount := len(fixtureManifest.Plan.VertexSpecs)
+		if len(fixtureManifest.Plan.EdgeSpecs) > workerCount {
+			workerCount = len(fixtureManifest.Plan.EdgeSpecs)
+		}
+		conns := make([]*pgx.Conn, workerCount)
+		conns[0] = connection
+		for i := 1; i < workerCount; i++ {
+			c, err := pgx.Connect(ctx, dsn)
+			if err != nil {
+				return Manifest{}, fmt.Errorf("connect target worker %d: %w", i, err)
+			}
+			defer c.Close(context.Background())
+			if _, err := c.Exec(ctx, `
+				SET search_path = ag_catalog, "$user", public;
+				SET max_parallel_workers_per_gather = 0;
+				SET enable_hashjoin = off;
+				SET enable_mergejoin = off;
+				SET enable_sort = off`); err != nil {
+				return Manifest{}, fmt.Errorf("initialize AGE session %d: %w", i, err)
+			}
+			conns[i] = c
+		}
+
+		vCount := len(fixtureManifest.Plan.VertexSpecs)
+		vBuilders := make([]*rangeBuilder, vCount)
+		vEndpoints := make([]*targetEndpointIndex, vCount)
+		vErrs := make([]error, vCount)
+		vCtx, cancelV := context.WithCancel(ctx)
+		var vWG sync.WaitGroup
+		for i, spec := range fixtureManifest.Plan.VertexSpecs {
+			vWG.Add(1)
+			go func(idx int, spec fixturemodel.VertexSpec, conn *pgx.Conn) {
+				defer vWG.Done()
+				subBuilder, err := newRangeBuilder(rangeRows)
+				if err != nil {
+					vErrs[idx] = err
+					cancelV()
+					return
+				}
+				subEndpoints := newTargetEndpointIndex()
+				labelGeneration, err := resolveLabelGeneration(vCtx, conn, generationID, spec.Label, "v")
+				if err != nil {
+					vErrs[idx] = err
+					cancelV()
+					return
+				}
+				if err := subBuilder.begin("v", spec.Label); err != nil {
+					vErrs[idx] = err
+					cancelV()
+					return
+				}
+				rows, err := conn.Query(vCtx, fmt.Sprintf(`
+					SELECT identity.graph_id, physical.properties::text
+					FROM agefreighter_meta.vertex_identity identity
+					JOIN %s physical
+					  ON physical.id = identity.graph_id::text::ag_catalog.graphid
+					WHERE identity.graph_generation_id = $1
+					  AND identity.label_generation_id = $2
+					ORDER BY identity.graph_id`,
+					pgx.Identifier{graph, spec.Label}.Sanitize(),
+				), generationID, labelGeneration)
+				if err != nil {
+					vErrs[idx] = fmt.Errorf("query target vertex %q: %w", spec.Label, err)
+					cancelV()
+					return
+				}
+				count, err := digestTargetVertices(vCtx, rows, spec.Label, subBuilder, subEndpoints)
+				if err != nil {
+					vErrs[idx] = err
+					cancelV()
+					return
+				}
+				if count != spec.Count {
+					vErrs[idx] = fmt.Errorf("target vertex %q rows=%d expected=%d", spec.Label, count, spec.Count)
+					cancelV()
+					return
+				}
+				if err := subBuilder.end(); err != nil {
+					vErrs[idx] = err
+					cancelV()
+					return
+				}
+				vBuilders[idx] = subBuilder
+				vEndpoints[idx] = subEndpoints
+			}(i, spec, conns[i])
+		}
+		vWG.Wait()
+		cancelV()
+		for _, err := range vErrs {
+			if err != nil {
+				return Manifest{}, err
+			}
+		}
+		for i, spec := range fixtureManifest.Plan.VertexSpecs {
+			builder.appendBuilder(vBuilders[i])
+			if entry := vEndpoints[i].labels[spec.Label]; entry != nil {
+				endpoints.labels[spec.Label] = entry
+			}
+		}
+
+		eCount := len(fixtureManifest.Plan.EdgeSpecs)
+		eBuilders := make([]*rangeBuilder, eCount)
+		eErrs := make([]error, eCount)
+		eCtx, cancelE := context.WithCancel(ctx)
+		var eWG sync.WaitGroup
+		for i, spec := range fixtureManifest.Plan.EdgeSpecs {
+			eWG.Add(1)
+			go func(idx int, spec fixturemodel.EdgeSpec, conn *pgx.Conn) {
+				defer eWG.Done()
+				subBuilder, err := newRangeBuilder(rangeRows)
+				if err != nil {
+					eErrs[idx] = err
+					cancelE()
+					return
+				}
+				labelGeneration, err := resolveLabelGeneration(eCtx, conn, generationID, spec.Type, "e")
+				if err != nil {
+					eErrs[idx] = err
+					cancelE()
+					return
+				}
+				if err := subBuilder.begin("e", spec.Type); err != nil {
+					eErrs[idx] = err
+					cancelE()
+					return
+				}
+				rows, err := conn.Query(eCtx, fmt.Sprintf(`
+					SELECT physical.properties::text,
+					       identity.start_graph_id,
+					       identity.end_graph_id
+					FROM agefreighter_meta.edge_identity identity
+					JOIN %s physical
+					  ON physical.id = identity.graph_id::text::ag_catalog.graphid
+					WHERE identity.graph_generation_id = $1
+					  AND identity.label_generation_id = $2
+					ORDER BY identity.graph_id`,
+					pgx.Identifier{graph, spec.Type}.Sanitize(),
+				), generationID, labelGeneration)
+				if err != nil {
+					eErrs[idx] = fmt.Errorf("query target edge %q: %w", spec.Type, err)
+					cancelE()
+					return
+				}
+				count, err := digestTargetEdges(
+					eCtx, rows, spec, vertices, subBuilder, endpoints,
+				)
+				if err != nil {
+					eErrs[idx] = err
+					cancelE()
+					return
+				}
+				if count != spec.Count {
+					eErrs[idx] = fmt.Errorf("target edge %q rows=%d expected=%d", spec.Type, count, spec.Count)
+					cancelE()
+					return
+				}
+				if err := subBuilder.end(); err != nil {
+					eErrs[idx] = err
+					cancelE()
+					return
+				}
+				eBuilders[idx] = subBuilder
+			}(i, spec, conns[i])
+		}
+		eWG.Wait()
+		cancelE()
+		for _, err := range eErrs {
+			if err != nil {
+				return Manifest{}, err
+			}
+		}
+		for i := range fixtureManifest.Plan.EdgeSpecs {
+			builder.appendBuilder(eBuilders[i])
+		}
+		return builder.result("apache-age", fixtureManifest.RootSHA256, graph, jobID), nil
+	}
+
+	for _, spec := range fixtureManifest.Plan.VertexSpecs {
 		labelGeneration, err := resolveLabelGeneration(ctx, connection, generationID, spec.Label, "v")
 		if err != nil {
 			return Manifest{}, err

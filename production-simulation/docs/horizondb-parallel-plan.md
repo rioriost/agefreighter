@@ -1,7 +1,12 @@
 # HorizonDB qualification and parallel execution plan
 
 Prepared 2026-11-18. **Tiny passed all 12 routes. P0 and P1 each passed
-all 60 cases across the same 12 routes. P2 and P3 have not run.**
+all 60 cases across the same 12 routes. All 62/62 P2 qualification items
+across all 6 source configurations (PostgreSQL 16.13 `12/12`, CSV `10/10`,
+Neo4j 4.4.48 `10/10`, Neo4j 5.26.30 `10/10`, Cosmos DB NoSQL `10/10`, and
+Cosmos DB Gremlin backing documents `10/10`) and the user-scoped 4-combination
+P3 wave (`20261208-w20`: Neo4j 4.4.48 / 5.26.30 × PG17 / PG18 at `560,000,000`
+records per lane) have completed and been retired.**
 After successful tiny qualification and publication of 2.4.2, the user
 approved all four larger phases on 2026-11-18. Existing tiny HorizonDB clusters
 may be reused, or deleted if replacing them with new clusters is preferable.
@@ -10,7 +15,14 @@ cleanup scope below. Neither approval waives correctness, cost or lifecycle
 gates.
 
 Read with the existing [test plan](test-plan.md),
-[acceptance criteria](acceptance.md) and [dataset contract](dataset.md).
+[acceptance criteria](acceptance.md) and [dataset contract](dataset.md),
+and see the consolidated HorizonDB phase reports under
+[`../results/horizondb/`](../results/horizondb/README.md)
+([`tiny`](../results/horizondb/tiny-20261118.md),
+[`P0`](../results/horizondb/p0-20261119.md),
+[`P1`](../results/horizondb/p1-20261123.md),
+[`P2`](../results/horizondb/p2-20261207.md),
+[`P3`](../results/horizondb/p3-20261209.md)).
 Those assertions remain required unless an explicit source-specific exception
 is documented here; the historical Flexible Server result is not HorizonDB
 evidence.
@@ -813,6 +825,1013 @@ not an HA/failover qualification. Adding one equal-sized reader per cluster
 doubles the HorizonDB compute component; reapprove that scenario. Do not use
 Spot or temporary disks for the sole copy of state/evidence.
 
+### P2 first wave: CSV passed, PostgreSQL interrupted
+
+Use one disposable group per route in Japan East. Each contains one new
+8-vCore Intel gen-1 HorizonDB writer with AGE 1.8.0, a `Standard_D8ds_v5`
+loader with a private NIC, a managed OS disk of at most 128 GiB for sealed
+evidence, and a separate managed disk for fixtures and staging. Each PostgreSQL
+17.6 route also gets a private `Standard_E16bds_v5` source VM and its own
+1-TiB Premium SSD v2 data disk (10,000 IOPS/750 MB/s). The four new writers
+are not shared and do not add readers or HA replicas.
+
+| Disposable group | First recovery case |
+|---|---|
+| `rg-agefreighter-horizon-p2-20261123-w01-csv-pg17` | Terminate the loader process at about 25% committed |
+| `rg-agefreighter-horizon-p2-20261123-w01-csv-pg18` | Interrupt only this loader's target connection at about 60% |
+| `rg-agefreighter-horizon-p2-20261123-w01-postgresql-pg17` | Interrupt only this lane's source at about 40% |
+| `rg-agefreighter-horizon-p2-20261123-w01-postgresql-pg18` | Reboot only this loader at about 75% |
+
+Run `create`, `replace`, 1% `append`, and 1% `upsert` on every route. Compare
+the independent roots of 56,000,000 base records and 56,560,000 records after
+append and after upsert. The upsert oracle overlays **both** deltas on the
+base. Use `rangedigest compare --gremlin` only for partition-aware Gremlin
+target manifests in the later Cosmos wave. The first-wave fault assignments
+do not waive other applicable recovery cases or the P2 tuning gate. Use
+separate Neo4j lanes for the one-variable tuning runs, and measure and
+budget Cosmos seeding separately from its migration leases.
+
+Reuse the retained subnet, NAT, DNS, Automation, and private evidence
+destination without replacing or enrolling them for deletion. Prefer
+working Private Link; if it remains unavailable, require approval to allow
+only the existing NAT IPv4 address on the new writers. No public VM address
+or shared firewall changes. Use dedicated lane identities, scoped guard
+permissions and `verify-full` connections. Do not dispatch past the observed
+credential expiry without witnessed renewal; the P1 runs did not prove it.
+
+Allow at most 16 hours per lane, including preparation and verification.
+Run both CSV lanes first, then both PostgreSQL lanes in parallel only if
+network admission, guard health and budget still permit it. Four lanes
+require 64 VM vCPUs (32 in each VM family), plus 32 HorizonDB writer vCores.
+VM quota fits the read-only preflight; simultaneous HorizonDB allocation is
+unverified. Use separate immutable guard configurations for CSV and
+PostgreSQL, with distinct lease IDs and an exact group name bound to each
+route; a retry uses a different wave ID. Publish the PostgreSQL guard
+without changing CSV or P1, and verify a scheduled job's settings hash,
+enrolled groups and healthy cost decision before provisioning chargeable
+resources. Do not provision a group after a stop decision or the deadline.
+The guard retires expiring groups independently, or all enrolled groups on
+aggregate cost or cost-monitor failure. It verifies private snapshots before
+deletion and group absence afterward. A preservation or deletion failure
+needs operator intervention and can leave charges running.
+
+Reserve USD 780 for execution and retirement (four lanes at USD 10/hour,
+16 hours plus 30 minutes of guard polling and USD 30 cleanup reserve each).
+Reserve a further USD 130 for up to one month of six retained OS snapshots
+and USD 150 for billing lag. With USD 2,426.21 conservatively carried
+forward through P1 retirement, this projects USD 3,486.21 against the
+USD 3,750 monthly ceiling. This is a safety envelope, not an actual bill.
+Refresh actual and conservative cost before admission, and carry the full
+unposted commitment forward into the next wave. New reservations or
+extensions, retries, and retention beyond the priced window require a
+fresh admission check. No P3 resource is included.
+
+The preflight found that the retained `tiny` subnet's priority-100 NSG rule
+denies even VNet-to-VM inbound traffic. A NIC-level allow cannot override
+that subnet rule. Start with the two CSV lanes only; they need no inbound
+source connection. For PostgreSQL, separately review two new source-only
+subnets in the existing VNet, each allowing only its own loader's private
+address on PostgreSQL/TLS. Do not edit `tiny`, relax its shared NSG, or move
+the PostgreSQL sources onto the loaders. The CSV-only reservation is
+USD 435 (USD 390 execution and cleanup, USD 45 snapshots); including the
+prior-work balance and lag reserve gives USD 3,011.21 projected MTD.
+
+The approved PostgreSQL network stage added only two child subnets on
+2026-11-23: `p2-postgres-pg17` (`10.86.2.0/28`) and `p2-postgres-pg18`
+(`10.86.2.16/28`). Readback confirmed both are empty, without default outbound
+access or NAT; the retained VNet settings, `tiny`, NSG, and NAT are unchanged.
+Keep the loaders on `tiny`. Each source NIC's own NSG
+allows inbound TCP/5432 only from the associated loader's verified private
+`/32`, then denies all other inbound traffic. Match the database's
+`pg_hba.conf` and certificate to the same lane. Put those restrictive rules
+on the disposable NICs so group retirement has no cross-group NSG dependency.
+An 08:30 UTC readback found a default-only NSG now attached to each source
+subnet. Both have the default `AllowVnetInBound` rule and no custom rules.
+The source NIC restricts that allowance; do not modify or delete either
+subnet NSG. The approved removal is limited to the two exact subnet children
+after their groups are verified absent and the subnets have no consumers;
+never enroll the parent VNet for deletion. This network stage did not create
+or authorize deployment of a PostgreSQL VM or writer.
+
+Stage the PostgreSQL source offline. In each disposable group, put the loader,
+source and source data disk in the same availability zone. Prepare the source
+disk on its own loader: stage the pinned PostgreSQL 17.6 `linux/amd64` image,
+offline runtime packages, and verified base/append/upsert fixture. Hand the
+unmounted disk to the source VM and bootstrap locally at first boot. Do not
+rely on source-side Run Command output or registry/package downloads: the
+source subnets have no Internet egress. Do not place secrets in cloud-init
+custom data or fixture evidence. Admit the source only after the loader
+verifies TLS, version 17.6, the read-only role, and full source counts and
+digests. Prove credential restoration across the loader reboot without
+changing the job configuration. The loader staging script now seals the
+offline package, image and fixture payloads against a receipt bound to the
+lane and filesystem UUID and emits that receipt only after unmounting.
+The first-boot payload verifies the handoff, seeds three typed, isolated
+schemas, and starts a SELECT-only, client-certificate-authenticated
+service with a vTPM-sealed server key. Managed boot diagnostics records the
+public certificate fingerprint without using source-side Run Command.
+The loader compares that fingerprint to the private endpoint certificate and
+restores its vTPM-sealed client key to tmpfs at boot without changing the DSN.
+The source verifier compares live, ordered COPY ranges to the independent
+fixture before and after the migration, including both standalone deltas.
+The PostgreSQL runner requires completed authenticated source verification
+before `create`, `replace`, `append`, and `upsert`. The retry runner requires
+12 hours 16 minutes remaining at admission and automatically starts a bounded
+source-after scan only after all target cases and telemetry pass. A terminal
+clean-suite receipt binds both evidence files; target parity alone does not
+count as a clean-suite pass. The recovery fixture publishes the original
+job, configuration, target checkpoint, and exact VM on the loader OS
+disk and emits an arm digest after syncing the file. On PG17 the original
+worker must also record source loss with a failed read and fresh probe.
+Resume derives its receipt from the
+matching Azure Activity Log start and success events, not a supplied status.
+Both events must be visible before resuming the original job within 15
+minutes, with the expected source or loader incarnation change. The external
+dispatcher and the time needed for independent Azure restart evidence have
+not been proven. Do not start the recovery case until both fit the checkpoint
+and resume windows. The worker rechecks the deadline at handoff. Terminal
+recovery proof requires both the target digest and a separate, unchanged
+source-after scan, not just a successful resume.
+Azure Monitor documents [3–20 minutes for Activity Log ingestion][activity-ingestion],
+which by itself can exceed the 15-minute restart-to-resume limit. Compute
+write and delete records from the approved source VM replacements appeared
+61–154 seconds after their event timestamps; those are not restart records or
+a latency guarantee. An existing w03 loader write shared one correlation ID
+across start, acceptance, and success, but not one operation ID across all
+three. Correlate by the dispatch correlation, exact action, and exact VM.
+If the exact restart evidence cannot be obtained in time, do not claim a
+recovery pass or infer one from a VM agent timeout.
+
+Around the proposed fault windows, consecutive w03 clean-create samples
+advanced 15.62 million rows in 11m02s (PG17) and 18.24 million in 10m31s
+(PG18). At those average rates each 2.8 million-row window would last
+about 119 seconds (PG17) or 97 seconds (PG18). These are estimates, not
+lower bounds. The clean-status polling cadence is too slow for fault
+dispatch. Preflight arm notification and request latency separately from
+the 15-minute restart-evidence and resume limit.
+
+[activity-ingestion]: https://learn.microsoft.com/azure/azure-monitor/logs/data-ingestion-time#azure-metrics-resource-logs-activity-logs
+
+The PostgreSQL `enroll` preview contained only the two new groups and their
+group-scoped guard assignments. On 2026-11-23, separate provider-level
+previews showed six worker-stage creates and seven writer-stage creates per
+lane, with no modifications, deletions, or unresolved changes. The worker
+plan contains only the private loader, its two data disks, NIC, identity
+and fallback shutdown. The writer plan contains only the scoped cluster,
+AGE group, default-group pool, Entra/password settings, approved NAT rule
+and metrics assignment. Recheck each stage against live prerequisites:
+the source VM preview needs the actual loader IP, detached disk and sealed
+handoff, and writer admission still needs live source parity and SQL
+readback. Both groups were enrolled empty at 08:30 UTC with distinct lease
+IDs. The new PostgreSQL-only guard returned `retain` for both at 08:37 UTC
+and runs every 15 minutes. A fresh worker preview showed only the 12
+approved creates; the two existing group rows were `Ignore`. By 08:41 UTC
+both private zone-1 loaders were running with their 128 GiB OS disks,
+256 GiB fixture disks at LUN0, and 1 TiB source disks at LUN1. The original
+deadline is 00:29:34 UTC on November 24. At worker-stage handoff, fixture
+staging and source VM, writer, and restart-fault execution had not begun.
+At 08:49 UTC both loaders were still running, both staging disks were
+attached per lane, and both source subnets had zero consumers. Regional
+quota usage was 40 of 101 VM vCPUs, leaving room for the planned 32 source
+vCPUs without a quota change. The user then approved sealing the source
+bundles, detaching the two exact handoff disks, and provisioning and
+verifying the isolated source VMs. At 08:56 UTC both dedicated loaders
+started fixture staging after verifying the portable delta exporter
+against the independently built binary's SHA-256. Both independent fixture
+receipts passed by 09:55 UTC. Both first sealing commands stopped at Docker
+29's local image identity check after pulling the pinned platform manifest;
+the original two initialized disks remained attached and unmounted. The
+image-only retry retained the same digest pins without reformatting or
+recopying either disk. Both bundles sealed at 10:01 UTC and the exact
+source disks detached after the client CA step. The provider preview
+omitted the managed-disk ID from the VM payload; the reviewed ARM
+reference, exact detached disk readback and previewed LUN0 name agreed.
+Fresh previews showed only four source creates per lane. By 10:05 UTC
+both private source VMs were deployed with the exact sealed disks at LUN0.
+Both Azure VMs remained available and running, but decoded serial boot
+logs showed that cloud-init failed after bundle verification during the
+offline APT install at about 10:05 UTC. Azure's VM provisioning success is
+not source readiness. The serial records were preserved privately, and
+exact package-manager errors remain on each source OS disk. Neither
+source produced a TLS-ready marker, so no authenticated COPY parity has
+run, and writer and restart stages remain unadmitted.
+The approved read-only OS-copy diagnosis found the same APT error in
+both lanes: `--no-download` left the local `runc` archive pathname
+non-absolute. Both full logs were copied privately to their loaders,
+and both temporary copies and snapshots were verified absent by 11:44 UTC.
+The corrected bootstrap permits acquisition of the sealed local archives
+only, using real empty APT sources in the same private network namespace.
+The user approved replacing the two failed source VMs under the original
+lease. Azure deleted the failed OS disks and linked fallback schedules
+with their VMs. The original NICs, NSGs and sealed data disks remained
+intact. Restore only each source VM and its exact original fallback
+schedule, with the same deadline and no network-rule changes. At 11:51
+UTC both replacements were running with new VM and OS identities,
+the original sealed disks and NICs, and enabled same-deadline shutdown
+schedules. Both replacements produced the bundle-bound TLS certificate
+fingerprint by 11:57 UTC, and both loaders started authenticated source
+verification. The PG17 lane finished at 12:32 UTC and the PG18 lane at
+12:35 UTC. Both verified PostgreSQL 17.6 with mutual TLS and a read-only
+role. Ordered COPY matched the independent fixture oracle for the 56,000,000
+base rows (561 ranges) and each 560,000-row standalone delta (18 ranges
+each). The private receipts matched the original bundle hashes and the
+replacement VMs' boot fingerprints. Managed Run Command reported terminal
+success in both lanes. Reboot recovery was not exercised.
+
+The post-parity writer preview showed only the 14 scoped creates and 42
+unchanged existing resources across the two PostgreSQL groups. The original
+lease deadline was 00:29:34 UTC on November 24, so the clean suite had to start
+by 14:14:34 UTC on November 23, after writer readiness and credential
+verification. The preview did not itself authorize deployment or faults.
+
+The user approved the two writers and the clean cases at 12:39 UTC.
+The deployment uses the actual enrolled PostgreSQL lease IDs, not the IDs
+in the initial preview inputs. A fresh provider preview matched all 14
+reviewed creates with only those ownership tags updated and 42 unchanged
+resources. The incremental deployment was submitted at 12:42 UTC. No
+restart, recovery case, deadline extension, or shared network change was
+approved. After control-plane readback, verify the client-facing `verify-full`
+TLS session from each private loader, the actual Entra token lifetime through
+the lease plus five minutes, and effective AGE 1.8 on its writer before
+launching the clean suites.
+
+Azure reported the writer deployment successful by 13:02 UTC. Both
+eight-vCore writers were read back with their own AGE group, sole NAT
+firewall rule, Entra-only authentication and scoped loader identity.
+By 13:06 UTC, SQL reported PG17.11 and PG18.6, both with AGE 1.8.0 available
+and preloaded, no pending preload restart, verified client TLS 1.3, and
+Entra token expiration more than 12 hours after the original lease cutoff.
+Both clean suites started at 13:06:50 UTC. At 13:08 UTC, `create` had
+committed 1,160,000 rows on PG17 and 1,220,000 on PG18. No clean case
+had yet finished canonical verification. The independent guard still
+returned `retain` for both exact groups; projected MTD was USD 3,486.21.
+By 13:56 UTC both `create` jobs had committed all 56,000,000 rows.
+PG17 matched all 561 independent target digest ranges by 14:13 UTC;
+PG18 matched the same oracle by 14:19 UTC. Both runners had started
+`replace`. The persisted receipts show that the new graph matched all 561
+ranges at 15:18 UTC on PG17 and 15:20 UTC on PG18. Both lanes also proved
+that the old graph remained visible while the new graph loaded and that
+promotion kept the old graph as the backup.
+
+At 15:45 UTC on November 23, Azure Activity Log recorded the organization
+auto-stop deallocating both loaders and both sources. The next status call
+could not reach the stopped loaders. Only the existing loaders were started
+normally for readback; no migration or fault was replayed. Both `create`
+cases passed. Both `replace` cases are incomplete: the retained backup
+digest did not finish. Neither lane started `append` or `upsert`, emitted a
+terminal clean-suite receipt, or ran the post-migration source parity
+check. This stop is not a restart test or evidence of a migration error.
+The latest guard read at 23:10 UTC recorded USD 602.37 posted MTD and a
+USD 3,458.84 conservative projection against the USD 3,750 ceiling.
+The four private incremental loader and source OS snapshots were verified
+before the two exact groups were deleted. Fresh reads verified both groups
+and their writers absent by 23:22 UTC. After both group 404s and the
+zero-consumer check, only `p2-postgres-pg17` and `p2-postgres-pg18` were
+removed. Final reads confirmed their absence and that the retained VNet,
+`tiny` subnet, NSGs, and NAT were unchanged.
+
+For a new PostgreSQL attempt, schedule source staging and writer allocation
+backward from a verified uninterrupted operating window and budget the old
+graph digest and post-run source scan in addition to the four clean modes.
+Do not infer a recurring schedule from a single stop timestamp or weaken
+the existing admission bounds. If the full suite cannot fit, first define
+and approve shorter independently guarded runs with auditable prerequisites
+for their dependent modes. Do not bypass the organization auto-stop or
+carry forward missing proofs.
+
+**PostgreSQL retry preflight, 2026-11-24 JST.** The same automation caller
+deallocated qualification VMs between 00:45 and 00:47 JST on each of
+November 22, 23, and 24. That is evidence of the observed stop window,
+not authoritative confirmation of the schedule. A candidate 16-hour
+window is 07:30–23:30 JST: require source proof by 10:30 and dispatch both
+clean suites by 11:10 with SQL-ready writers. The runner rejects admission
+after 11:14 and must start its first target case by 11:29. The ten-hour
+target budget ends at 21:29, leaving one minute for the handoff and then
+90 minutes for the source-after COPY check. Reserve 23:00–23:15 for evidence
+and 23:15–23:30 for retirement. Do not allocate writers if they cannot be
+ready by the dispatch cutoff. Graph sizes and parity checks are unchanged.
+
+The retry needs a fresh pair of disposable groups, guard and lease IDs.
+November's unposted commitments and retention reserves are not released
+by deleting the first pair. Keeping the USD 3,486.21 conservative
+commitment and adding the same USD 475 for the retry projects
+USD 3,961.21. The original USD 3,750 limit blocked this projection.
+The user then approved an extra USD 1,500 for November only. The retry is
+within the new USD 5,250 limit with USD 1,288.79 headroom. USD 602.37 posted
+MTD is not settled spend. The top-up requires explicit opt-in in the fresh
+guard settings. It expires at the December UTC boundary; the lease and its
+reserved cleanup and polling time must fit before then. Prior guards and
+the default USD 3,750 limit are unchanged.
+
+The new proposed wave is `20261125-w02`, November 25 at 07:30–23:30 JST.
+Provider what-if showed only two new groups, two group-scoped guard
+assignments, and the two previously reviewed source subnet children. All
+other retained network and evidence resources were excluded from changes.
+The draft guard is local only; the groups and subnet children remain
+absent. The organization has not confirmed the uninterrupted window, so
+no resources were created or scheduled for that draft.
+
+**PostgreSQL retry, 2026-11-24 JST.** The user confirmed the organization
+auto-stop exception and asked to resume immediately. Azure showed
+`CostControl=Ignore` on the retained group, not on any disposable group.
+Applied the same tag only to the two newly enrolled `20261124-w02`
+PostgreSQL groups and verified both readbacks. The independently published
+budget guard is scheduled every 15 minutes with the 16-hour lease
+09:19 JST on November 24 through 01:19 JST on November 25. VM fallback
+shutdowns stay enabled. Fresh MTD postings were USD 615.69; the
+conservative projection stayed USD 3,961.21 against USD 5,250.
+The first scheduled guard returned `retain` for both scopes at 09:19 JST.
+The worker CLI returned `DeploymentNotFound` while the shared VNet processed
+the source-only subnet creates, but the deployment subsequently reached
+`Succeeded`. Read-only reconciliation verified both private loaders running
+with their scoped disks and shutdown schedules at 09:21 JST, without
+resubmitting the deployment. Serialize future subnet and worker writes to
+the shared VNet. Only the clean routes are in scope; restart faults and P3
+remain unapproved.
+
+At 11:19 JST both new sources had passed pinned mutual TLS, PostgreSQL
+17.6 read-only privileges, and all 597 ordered COPY ranges against the
+frozen oracles. The two writer resources passed the control-plane checks
+at 11:41 JST. The initial SQL probe rejected the new wave before connecting
+because part of its role and database check still named the old wave.
+The corrected probe authenticated to the existing writers without replaying
+allocation, parameter changes, or administrator registration. Both passed
+SQL admission by 11:43 JST: PG17.11/PG18.6, AGE 1.8.0 preloaded, verified
+TLS 1.3 and Entra token coverage through the lease. Both clean suites
+started at 11:44 JST.
+
+At 15:33:30 JST (PG17) and 15:44:09 JST (PG18), Ubuntu unattended upgrades
+restarted the clean service before the independent graph check completed.
+Both systemd journals record a stop followed by a start, and both
+unattended-upgrade logs name `agefreighter-p2-postgresql-clean.service`
+in `systemctl restart`.
+The second invocation refused admission because less than 12 hours
+16 minutes remained. The VMs stayed running; this was not Azure auto-stop,
+a target outage, or a controlled restart fault.
+
+Both `create` and `replace` passed independent 56M-row checks (561 ranges),
+including atomic replacement and retained backup parity. PG18 `append`
+also passed (56.56M rows, 577 ranges). PG17 `append` and PG18 `upsert`
+each committed 560,000 rows, but their independent target scans were
+interrupted; PG17 `upsert` did not start. No clean-suite or source-after
+proof was produced by either original invocation. Audit only the exact
+committed jobs and sealed sources without replaying writes; keep that
+evidence separate from a complete clean run. For future runs, scope the
+`needrestart` exclusion to the disposable clean unit and reject duplicate
+execution before invoking the test binary.
+
+The standalone PG18 digest was disconnected at 16:04:42 JST with SQLSTATE
+`57P01` (administrator shutdown), after the control plane accepted a
+cluster write at 16:04:01 JST. The timing does not establish the operation
+that terminated the session. PG17 also received `57P01` at 16:16:55 JST;
+no corresponding management write was observed at the initial readback.
+Recheck each enrolled writer's readiness, then allow at most one retry
+of the read against the same committed job, active generation and frozen
+oracle. Collect target and source evidence independently so a target
+disconnect does not discard source parity. Do not submit a cluster change,
+reload the delta or relax the clean-suite gate.
+
+Both read-only retries matched the frozen full-graph oracle: PG18 `upsert`
+at 17:02:53 JST and PG17 `append` at 17:14:33 JST, each with 56,560,000 rows
+across 577 ranges. Both independent source-after scans matched all 597
+ordered COPY ranges per lane, including the base and both standalone deltas.
+No migration writes were replayed. That brings PostgreSQL target parity to
+**7/8 cases**, but neither original runner finished. PG17 `upsert` was not
+run; terminal clean suites and approved restart recovery remain open.
+
+Both disposable groups and their writers were confirmed absent by 17:20:38
+JST, after all four OS disks were preserved as private incremental
+snapshots. Only the two approved source-subnet children were deleted after
+the zero-consumer checks. Their absence and the unchanged retained network
+were confirmed by 17:20:52 JST. The original lease was not extended.
+
+Japan East reported 8/101 regional VM vCPUs, 8/100 DDSv5 and 0/100 EBDSv5;
+the same two lanes would raise those to 56/101, 24/100, and 32/100.
+The pinned Ubuntu image and both VM sizes were still offered in zone 1;
+that does not reserve VM or HorizonDB capacity.
+
+For the approved clean-only retry `20261127-w03`, provider validation and
+What-If covered only two new PostgreSQL lane groups, two group-scoped guard
+assignments, and the two isolated source-subnet children. On November 26
+at 17:00 JST, only the groups and their guard roles and schedules were
+enrolled. The user then advanced the 16-hour lease to November 26,
+17:14 JST through November 27, 09:14 JST, keeping the same groups,
+cost reserve and retirement scope. The four replacement guard schedules
+were verified before disabling the original schedules.
+The November projection is USD 4,436.21, including the USD 475 new
+reservation; that leaves USD 813.79 under the November-only cap.
+Start billable workers only after the first scheduled `retain` for both
+groups. Run both complete clean suites; do not inject restart faults.
+The first replacement guard retained both lanes at 17:14 JST; the two
+isolated loaders began fixture staging in parallel at 17:16 JST.
+On November 26 both PostgreSQL 17.6 sources matched all 597 independent
+COPY ranges by 19:06 JST. The writers reported PG17.11 and PG18.6,
+both with AGE 1.8.0, TLS 1.3 and Entra token lifetime covering the lease.
+Both clean suites started at 19:31 JST. The four OS disk identities were
+recorded before expiry.
+By 21:42 JST, both `create` cases had independently matched all 56M rows
+across 561 ranges. Both `replace` cases had committed 56M rows and verified
+atomic promotion. Both replacement graphs and retained backups later
+matched the independent 56M-row digest (561 ranges). Both `append` and
+`upsert` cases matched 56.56M rows across 577 ranges. The after scans matched
+the before receipts across all 597 source ranges in each lane. The PG18
+suite finished November 27 at 00:37:29 JST; PG17 finished at 00:47:56 JST.
+Both exit-zero process receipts and linked suite receipts were independently
+verified by 00:53:10 JST: **8/8 clean target cases, 2/2 terminal suites**.
+No deliberate restart ran. The three-hour recovery case alone no longer
+fits before the 09:14 JST cutoff at the morning review; do not extend
+this lease or use the clean pass as recovery credit.
+
+The guard started at 09:16:19 JST, preserved the four OS disks, and
+submitted deletion of both exact groups. Independent readback verified all
+four private incremental snapshots. By 09:55:35 JST both exact groups
+and writers returned `ResourceNotFound`. By 09:55:59 JST both approved
+empty source subnet children were absent and the retained VNet, subnets,
+NSGs, and NAT matched the pre-deletion inventory. Final ARM reads
+independently reconfirmed group, writer, and subnet absence.
+
+For a future recovery wave, require at least 5 hours 1 minute at recovery
+admission: one shared three-hour case deadline across initial and resume,
+one minute to hand off, 90 minutes for source-after, and 15 minutes each
+for evidence and retirement. In w03 both clean results were verified 7
+hours 39 minutes after enrollment. At that observed pace, a fresh 16-hour
+lease would leave about 3 hours 20 minutes of slack after the recovery
+reserve, but this is not guaranteed. If the clean suite takes longer, skip
+the fault rather than extend the lease or reduce the reserves.
+The approved same-shape pair, `20261127-w04`, was advanced to November 27
+at 10:58 JST through November 28 at 02:58 JST. The four replacement
+schedules were verified before disabling the original 13:30 JST schedules.
+The first scheduled guard returned `retain` for both lanes at 10:58:40 JST.
+Both private loaders were running by 11:00:26 JST. The fixtures passed
+against the frozen oracles by 11:58:29 JST; by 12:10:17 JST both private
+PostgreSQL source VMs had booted and both independent mTLS COPY scans
+had started. Both PostgreSQL 17.6 sources matched all 597 COPY ranges
+by 12:49:32 JST (56M base rows across 561 ranges and 560,000 rows across
+18 ranges for each standalone delta). The writer Provider preview
+admitted only 14 exact creates. Both single 8-vCore writers passed
+Entra SQL admission at 13:14:10 JST: PG17.11 and PG18.6 with AGE 1.8.0,
+verified TLS 1.3, and credentials covering the lease plus five minutes.
+Both clean suites started by 13:14:43 JST. The four exact OS disk
+identities were frozen for retirement. Recovery still requires terminal
+clean proof on the same admission and at least 5h01m remaining before
+02:58 JST, so 21:57 JST is the latest admission boundary.
+
+The PG18 clean suite exited at 13:16:33 JST before any migration case.
+`CREATE DATABASE` lost its response at the client-side 90-second probe
+timeout. A fresh read-only Entra/TLS catalog query at 13:28:10 JST found the
+exact database owned by the admitted role and no matching active create.
+That is database-creation evidence, not a clean pass; do not repeat DDL,
+reuse the partial clean attempt, or run the PG18 restart. Future builds
+give the one-shot database create the existing hard setup deadline,
+separate from the 90-second read-only probe. The admitted w04 artifacts
+are unchanged. At 13:58:50 JST the independent watcher confirmed PG17
+had committed all 56M `create` rows. By 14:30:55 JST its independent
+target digest matched the frozen root and all 561 ranges; `replace`
+had committed 8,940,000 rows. At 15:14:01 JST the watcher confirmed the
+atomic promotion and all 56M replacement rows committed. By 16:18:11 JST
+both the new graph and retained backup matched the frozen root and all
+561 ranges, qualifying PG17 `replace`. `append` had started.
+By 18:05:57 JST `append` and `upsert` each had committed 560,000 rows
+and matched their independent 56.56M-row, 577-range roots. The PG17
+target cases are 4/4. The source-after COPY receipt matched all 597
+source-before ranges, and the linked exit-zero clean receipt was
+independently verified at 18:49:34 JST. The controller moved on to the
+PG17 harmless-marker rehearsal; PG18 remains ineligible for recovery.
+
+The non-faulting PG17 rehearsal completed in the guest at 18:49:43 JST.
+The controller did not begin its exact `instanceView` read until the
+Azure CLI submission returned at 18:50:38 JST. End-to-end receipt took
+**55.93 seconds**, above the approved 30-second gate. Neither lane
+started a recovery job, produced a restart permit, or sent a restart.
+On November 28, independent Azure GETs verified both w04 disposable
+groups, writers, and source subnet children were absent at 03:38:07 JST,
+with the retained network unchanged. At 03:38:27 JST all four private
+incremental snapshots matched the original OS disk UUIDs. The nonzero
+controller exit records the rehearsal failure, not a retirement failure.
+Do not rerun w04. The successor
+transport uses one ARM PUT with `asyncExecution: true` and no
+long-running-operation polling, then reads the exact expanded
+`instanceView`. This avoids the blocking CLI submission and any SDK
+resubmission. The successor controller adapter refreshes its ARM credential
+during long reads, retries only transient reads within the existing cutoff,
+and prevents resubmission per loader phase even if the command nonce changes.
+Offline tests cover both handoffs at 30.000 seconds and their rejection at
+30.001 seconds. The successor dispatch gate links the terminal same-lease
+clean proof, original job and both handoffs to the existing one-shot
+collector. It rechecks the exact observer marker and VM incarnation before
+dispatch. Mocked tests accept the two exact lanes and prove no dispatch
+for rejected gates or changed readbacks and no reissue after a lost
+restart response. The continuation consumes only the accepted dispatch
+receipt, requires the exact Activity Log pair before the original
+resume cutoff, and verifies the recovered checkpoint, unchanged source,
+independent graph digest, and linked exit-zero proof. A successor wave
+still requires these proofs from real Azure runs. No threshold or
+downstream proof requirements change.
+
+This wave adds USD 475 of reserve, for a conservative November projection
+of USD 4,911.21 (USD 338.79 headroom).
+Posted MTD at the readback was USD 829.79; do not substitute that smaller
+number for accrued and committed costs. Both Provider What-If previews
+showed only two lane groups, two group-scoped guard assignments, and two
+source subnet children. A Linux/amd64 candidate and guard are pinned.
+Later-stage previews must verify actual dependencies and capacity.
+The old clean-only lease is not reusable. Approval separately covers
+new provisioning and evidence-first retirement and the two exact
+one-time restarts, subject to all timing and admission gates.
+
+At the November 27 morning preflight, only 45 Japan East VM vCPUs were
+free while w03 was active; its replacement pair needs 48. After the w03 VMs
+were removed, 93 of 101 regional VM vCPUs were free (DDSv5 8/100 used,
+EBDSv5 0/100 used). The quota API again returned `BadRequest` for HorizonDB.
+Refresh quota and do not assume writer capacity for a new wave.
+A correlation-only Activity Log read returned
+an existing Compute write sequence in about one second, including events
+for another VM. The read-only collector rejects all non-restart sequences
+and refuses a restart for any other VM under the same correlation. This
+measured lookup latency, not ingestion or dispatch. Neither existing loader
+had managed boot diagnostics enabled; it is not an available arm delivery
+path for w03. A new lane still needs an independently timed arm delivery
+and dispatch rehearsal before any restart.
+
+The candidate uses one uniquely named managed Run Command per loader
+to observe the published arm without opening any inbound path. The
+observer waits for a digest marker emitted after durable publication;
+only the digest, job, target, row count and time bounds leave the guest.
+Rehearse the same transport on both new loaders with a harmless marker
+under a separate command name. Require no more than 30 seconds from
+guest publication to terminal observation in either lane; if either
+misses the bound, do not dispatch that lane's restart. For an approved live fault, the operator
+dispatcher re-reads the exact VM ID, lease and terminal observer from ARM.
+It syncs an exclusive intent before one restart request. The evidence
+collector reads the ARM correlation and arm digest from its bound receipts.
+A missing or ambiguous response blocks a retry; it is not evidence that
+the VM stayed up. The write path has only been exercised with simulated
+ARM responses; no restart permit was issued and no live restart ran.
+The loader uses separate transient initial and resume units, each with a
+durable one-time claim and the original lease. PG17 requires the initial
+unit's linked exit-zero interruption receipt; PG18 requires a distinct
+loader boot. The resume unit requires the hash-bound restart evidence,
+the restored TPM client and read-only fixtures, and records success only
+after the linked target and source-after suite. These launcher gates were
+checked offline, not through an Azure reboot.
+
+The eight w03 Compute VM delete success records had event-to-submission
+lags of 1m31s to 3m08s. Delete success is not a rehearsal for either
+restart action: it does not measure dispatch, the time until a query
+returns the whole event pair, or the guest's return to readiness.
+[Azure documents a usual Activity Log availability of 3 to 20 minutes](https://learn.microsoft.com/en-us/azure/azure-monitor/essentials/activity-log),
+so do not rely on these samples to meet the 15-minute resume gate. Keep
+resume blocked if the exact restart pair has not arrived before the
+original cutoff.
+
+The tracked launcher limits the package-upgrade restart exclusion to
+the clean unit and claims each attempt durably. A target snapshot read
+terminated by SQLSTATE `57P01` may retry once within the same case deadline
+against the same job and oracle. The retry never repeats migration writes
+or extends the lease. Verify both terminal clean receipts and preserve four
+private OS snapshots before confirming exact group, writer and subnet
+retirement.
+
+At 08:16 UTC on 2026-11-23, Japan East reported 24 of 101 regional VM vCPUs
+used, 24 of 100 DDSv5 and 0 of 100 EBDSv5. Both PostgreSQL routes together
+would raise usage to 72, 40 and 32, respectively. Prior SKU readback showed
+zones 1–3 for both VM SKUs and Premium SSD v2; neither quota nor what-if
+reserves capacity. The quota CLI returned `BadRequest` for HorizonDB, so the
+writer preview is not independent proof of a managed-service quota or
+allocation. Posted MTD was USD 495.04. With the full CSV commitment and
+billing lag carried forward, the remaining USD 475 PostgreSQL reservation
+keeps projected MTD at USD 3,486.21, leaving USD 263.79 of headroom. Refresh
+cost and quota again before deployment. At the 12:35 UTC guard readback,
+both groups still had a `retain` decision, posted MTD was USD 510.17 and
+the conservative projection was unchanged. VM quota readback showed 56 of
+101 regional vCPUs used, 24 of 100 DDSv5 and 32 of 100 EBDSv5.
+
+For the enrolled CSV lanes, generate and verify the source on the dedicated
+256 GiB fixture disk before provisioning the writer. Keep the fixture receipt,
+migration evidence and telemetry on the 128 GiB OS disk for private
+preservation. Use a 512 GiB writer *planning allowance*, not a provisioned
+storage setting: three full generations at the earlier P2 sizing coefficient
+of approximately 42.4 GB per generation leave room for verification sorts and
+WAL. Stop at 80% of that allowance or either worker volume.
+
+The CSV harness runs create, atomic replace, append, upsert, and one recovery
+rehearsal per major. It observes the old graph online during replace and
+independently digests the retained backup. The PG18 fault uses a TLS-transparent
+relay confined to the loader's private mount namespace; the SQL observer
+continues to connect directly to the writer. Resume uses the original job ID
+and configuration in both lanes. This is the first CSV wave, not the full P2
+recovery matrix, the Neo4j tuning study, or a P3 qualification.
+
+On 2026-11-23 the first independently scheduled guard verified both leases
+and returned `retain`. Both private workers then started fixture staging in
+parallel at 03:14 UTC. Both verified base, append, and upsert fixture parity
+before writer admission. HorizonDB rejected custom AGE parameter groups at
+pool creation; both pools were created with their major's default group and
+then updated in place to the AGE group. The two CSV suites started at
+04:43 UTC. By 05:46 UTC, both initial create cases had committed 56,000,000
+rows and matched the independent base digest across all 561 ranges.
+The targets reported PostgreSQL 17.11 and 18.6, both with AGE 1.8.0. Both
+lanes had started replace; atomic promotion and the backup digest were
+still pending. At 06:35 UTC, PG17's replacement graph matched the same
+56,000,000-row / 561-range oracle and produced the atomic visibility proof.
+By 06:48 UTC, PG18 also matched that oracle and produced its atomic visibility
+proof. At 07:08 UTC, PG17's retained backup matched all 561 ranges and PG17
+started append. At 07:36 UTC, PG18's retained backup also matched all 561
+ranges and PG18 had started append. By 08:04 UTC PG17 had verified `append`
+at 56,560,000 rows across 577 ranges and started `upsert`. By 08:28 UTC,
+PG18 had also verified `append` against that same oracle and begun `upsert`.
+By 08:50 UTC PG17 had matched the combined upsert oracle across all 577
+ranges and 56,560,000 rows. Its loader was killed with SIGKILL at 14,000,000
+committed rows (25%) and resumed the same job from the same durable
+checkpoint. PG18 also matched the upsert oracle at 56,560,000 rows in
+577 ranges. At 33,600,000 rows (60%), its lane-local relay closed two
+writer connections, and the same job resumed from the retained checkpoint.
+At 09:58 UTC, PG17 had passed all five cases, including all 561 recovery
+ranges and the final source integrity check. PG17's evidence OS disk
+was preserved as a private incremental snapshot before deletion; a
+fresh GET verified the exact disposable group was absent at 10:09 UTC.
+By 10:17 UTC PG18 had passed all five cases, including recovery of
+56,000,000 rows matching the same independent root in all 561 ranges
+and the final source integrity check. Its evidence OS disk was also
+preserved as a private incremental snapshot before deletion. A fresh
+GET verified the PG18 disposable group was absent at 10:21 UTC.
+The first CSV wave passed 10/10 assigned cases; this does not cover the
+remaining P2 recovery and tuning matrix.
+
+### Remaining P2 waves: schedule and cost sensitivity
+
+These are planning bounds, not authorization or measured P2 runtime. Use
+fresh approved leases and do not replay w04. Start no P3 route before the
+P2 correctness, tuning, and updated cost gates pass.
+On November 27 at 22:30 JST the user confirmed that the USD 5,250 monthly
+qualification budget continues from the December UTC billing month
+(December 1 at 09:00 JST). On November 28 the user prioritized elapsed
+time and parallel execution over waiting for the new billing month.
+Neither current scale approvals nor the guard's lease, cost and
+retirement checks changed.
+
+| Candidate | Parallelism and required work | Planning envelope |
+|---|---|---|
+| PostgreSQL recovery | Two independent PG17/PG18 lanes, each with four clean cases and same-lease source-after before its approved restart. | `20261129-w01` passed PG17 source-VM recovery. `20261130-w01` passed 8/8 clean cases, but PG18 resume failed after the loader restart. Both waves are retired. |
+| Neo4j 4.4.48 and 5.26.30 | Begin with two lanes for the same pinned source version, one per writer major. Use independent source VMs/disks, frozen before/after hashes, and ordered index seeks on initial and resumed pages. Preserve the existing four individually rehearsed fault types; never use a shared source reboot. Run the one-variable tuning candidates separately from qualification. | `20261206-w13` passed 8/8 Neo4j 4.4.48 clean cases (PG17 `17.11` and PG18 `18.6`, AGE `1.8.0`), `20261206-w14` passed 2/2 Neo4j 4.4.48 recovery cases (`process` SIGKILL on PG17 and `source` container restart on PG18), `20261206-w15` passed 8/8 Neo4j 5.26.30 clean cases, `20261206-w16` passed Neo4j 5.26.30 `target` connectivity recovery on PG17 (`4e4289ffae025cd786d6f07d1938936dc2a0e7d8f84b847bdfae23cdeeb2ef94`), and `20261206-w18` passed Neo4j 5.26.30 `loader-reboot` recovery on PG18 (`eb9c8934103453f27eae8758856a0502db2b6c090caf4ac33f9c5d3fa6fb69b1`); all Neo4j P2 waves (`20/20` cases) are completed and retired. |
+| Cosmos NoSQL and Gremlin backing documents | Seed and verify the private immutable source before starting writer hours. Admit one load at a time per 60,000 RU/s account until measured aggregate headroom warrants parallel reads. Use the ordinary or partition-aware oracle as appropriate and independently verify source identity/ETags before and after each lease. Fault only the exact loader or lane-local connection, not the source account. | P1 time scaled 10× at 60,000 RU/s gives 224.61 target lane-hours for the four routes with four recovery cases each, or USD 1,714.97 at USD 7.635248/h (writer, loader, and source RU). This excludes seeding, repeated setup loads, source retention, storage, and reserves. |
+
+On November 28, PostgreSQL successor `20261128-w01` passed all four clean
+cases on each writer major at 16M vertices and 40M edges, including atomic
+replacement with retained backup and unchanged source-after. The harmless
+marker passed on both lanes (24.03s PG17 and 22.44s PG18), but both initial
+recovery services exited 1 at the clean-admission equality check. The
+original `+00:00` timestamps and their `Z` round trips reproduced the
+structural rejection locally even though the instants were equal. No
+recovery job identity, restart permit or dispatch was recorded. Do not
+replay the original commands or count these clean passes as recovery.
+Offline candidate r20 normalizes both timestamps to UTC before
+comparing the complete admission. On November 29 at 03:24:20 JST,
+independent readback verified all four private incremental snapshots
+against the original OS disk UUIDs and found both disposable groups and
+writers absent. At 03:27:30 JST both source subnet children were still
+present and independently verified empty; neither was deleted. After
+expiry, the 09:58:32 JST readback found both still empty with unchanged
+ETags. Candidate r21 requires w01's full retirement and frozen disk
+evidence before a new PostgreSQL enrollment; historical w04 evidence
+alone or the guard-only w01 receipt cannot admit it. At 10:28:04 JST,
+independent GETs confirmed the separately approved PG17 subnet deletion.
+After separate PG18 approval, independent GETs at 13:13:54 JST confirmed
+both source subnet children absent, all four private snapshots tied to
+the original OS disks, and retained network settings unchanged. The
+sealed r21 predecessor check accepted the actual full retirement proof.
+
+The approved `20261129-w01` wave kept the USD 5,250 November cap; its
+USD 5,240 projection included the unchanged USD 540 reserve. Both clean
+suites passed all four cases, including unchanged source-after. PG17
+armed the source VM restart at 22.4M of 56M committed rows. A fresh mTLS
+probe failed during the interruption and the original COPY reported a
+connection reset without the loader rebooting. The same job and graph
+generation resumed within 2m49s of the Azure restart and finished with
+all 561 target ranges matching, unchanged source-after and exit zero.
+PG18 armed at 42M of 56M and restarted its loader, but the original
+resume guest command failed after Azure accepted it. The Activity Log
+confirms command creation, not
+the guest error cause; no terminal resume or recovery credit was earned.
+Do not replay either restart. At 07:49:18 JST on November 30 both groups,
+writers and exact subnet children were independently absent, the retained
+network settings matched, and four private snapshots were verified
+against the original physical disks. Candidate r22 verified this full
+retirement and freeze offline for subsequent PostgreSQL enrollment, and
+adds sanitized resume failure diagnostics without changing the gates.
+
+For the next PostgreSQL trial, scope the fault to PG18 only: fresh
+16M-vertex/40M-edge clean and source-after on the same lease, then one
+gated loader restart. Do not repeat the qualified PG17 restart. Current
+PostgreSQL enrollment is paired. If reusing it for speed, scope the PG17
+lane to clean-only and budget the full paired USD 540 reserve for the
+16-hour lease and four-hour retirement tail. A PG18-only deployment
+needs separate template and guard-path validation. A December run
+requires explicit new wave approval, nonempty USD posted-cost data
+after the UTC month boundary, reviewed unposted commitments, and fresh
+quota, policy, Provider validation and What-if. The USD 5,250 monthly cap
+does not carry forward November approval.
+
+The user instead approved `20261130-w01` in November. The r23 controller
+uses clean-only PG17 and one conditional PG18 loader restart, with no
+change to test sizes or the USD 540 reserve. Five prior PostgreSQL pairs
+were independently confirmed absent and their November commitment estimate
+was reconciled against current retail rates and posted meters. The
+projection remained USD 5,240 of USD 5,250. Only empty enrollment and
+controller readiness were verified at arm. The first scheduled guard
+retained both lanes at 09:55 JST on November 30. Both private PostgreSQL
+sources then passed boot and mTLS COPY parity. The original paired
+writer deployment passed control-plane readback, and SQL probes
+confirmed PG17.11 and PG18.6 with AGE 1.8.0 and hostname-verified TLS.
+Both clean suites started at 12:11 JST. PG17 passed at 16:35 JST and
+PG18 at 17:28 JST, with all eight create/replace/append/upsert cases,
+independent graph digests, unchanged sources, and exit zero verified.
+PG17 was not restarted. PG18 armed at 42M of 56M, passed both 30-second
+marker gates and had one correlated Azure restart at 17:58 JST. The
+original guest resume failed at 18:01 JST. The exact Run Command
+instance view identified exit 1 from the fixture mountpoint probe,
+despite LUN 0 still being attached. This does not prove why the boot
+mount was unavailable, or the cause of the earlier wave's failure.
+No same-job resume or terminal recovery was credited. The offline fix
+installs a persistent native mount unit and verifies the admitted disk
+and read-only mount before any future resume. A local Ubuntu 24.04
+cold boot and deliberate unmount verified both mount paths. The sealed
+r24 candidate keeps the original binaries and requires this wave's full
+independent retirement and original four-disk freeze, not older evidence.
+It does not repair or replay the Azure wave. At 02:34:49 JST on December 1,
+independent readback verified both groups and writers absent, four private
+snapshots bound to the original physical disks, both exact source subnet
+children absent, and the retained network unchanged. The sealed r24 intake
+accepted the full retirement with the original freeze and rejected the
+guard-only receipt. This does not authorize or qualify another Azure wave.
+The 16-hour lease and four-hour retirement tail fit entirely in November UTC.
+
+For overlap, reserve the full 48 VM vCPUs for both PostgreSQL lanes,
+including not-yet-submitted sources. A Neo4j 4.4 pair adds 32 VM vCPUs
+(16 loader, 16 source), so the combined wave needs 80 regional vCPUs;
+a Neo4j 5.26 pair adds 48 and would need 96. The November 28
+pre-worker quota reads had 87–93 regional vCPUs free. That supports the
+4.4 pair on paper, not the 5.26 pair. After both PostgreSQL source VMs
+were created, a fresh November 28 11:52 JST read showed 45 regional VM
+vCPUs still free (56/101 used), with 76 DDSv5 and 68 EBDSv5 free. The
+4.4 pair would leave 13 regional vCPUs free; the 5.26 pair would need
+three more than currently available. Recheck this at admission, and
+check writer capacity and isolated source network separately. While
+PostgreSQL runs, finish the 4.4 isolated
+source and process-run admission and Cosmos source-only preparation. Do
+not start either under the PostgreSQL approval. If the measured seed,
+source-before and clean phases cannot fit the 24-hour lease, use a
+reviewed split rather than giving credit for incomplete proofs.
+
+On November 29, after the PostgreSQL groups retired, Japan East had
+85 regional VM vCPUs free (16/101 used), with 92 DDSv5 and 100 EBDSv5
+free. PostgreSQL plus the Neo4j 4.4 pair needs 80 vCPUs and leaves five;
+PostgreSQL plus the Neo4j 5.26 pair needs 96 and does not fit. Run the
+4.4 pair first for PostgreSQL overlap, subject to fresh quota, separate
+writer and network admission, and explicit route approval. November
+posted ActualCost was USD 1,271.77, which does not include reviewed
+unposted commitments. No budget or quota was changed.
+
+On December 1 at 02:36 JST, after `20261130-w01` retired, Japan East
+again had 85 regional vCPUs free, including 92 DDSv5 and 100 EBDSv5 free
+in the respective families. The 48-vCPU PostgreSQL pair fits. An
+independently approved Neo4j 4.4 pair could overlap for 80 regional vCPUs
+total, leaving five, provided fresh quota and separate writer and
+network admission pass. The 96-vCPU combination with Neo4j 5.26 does
+not fit. These are quota checks, not zonal capacity or deployment
+authorization. The r24 PostgreSQL pair retains the USD 540 reserve
+and requires current December UTC cost evidence before admission.
+
+The Neo4j P2 source entrypoints now have separate admissions for the
+dedicated seeding VM and the read-only verification loader. On
+2026-11-27, a tiny loopback Bolt check on both pinned versions rejected
+writes, verified initial and resumed node and relationship index seeks,
+and matched the same independent root for all 560 rows across 45 ranges.
+This proves the connector and digest on tiny inputs. The offline
+Neo4j-to-HorizonDB clean runner now binds the same admission to
+create, atomic replace with retained-backup verification, append and
+upsert, followed by full source-after parity. It requires at least
+13h46m of remaining lease when entering the clean phase, not including
+source preparation or source-before. The detached launcher adds a
+30-second handoff allowance, admits one run per loader, and binds
+process exit zero to the target and source-after receipts. Its lifecycle
+was verified offline, not on Azure. Cloud P2 source seeding, private TLS
+staging, target runtime and recovery still require a reviewed deployment
+and an approved lease.
+
+The Neo4j 4.4.48 process-recovery worker now has a separate admission
+binding the original lease and writer. It uses a fresh recovery database,
+kills only its child loader at 25–<30% committed, and requires the same
+durable job, checkpoint and generation before resuming within 15 minutes.
+Completion requires the full target digest and unchanged source-after
+proof. The detached launcher uses the same one-shot claim as clean and
+requires the linked fault, resume, target and source-after receipts plus
+process exit zero. For Neo4j 5.26.30, the separate target-connectivity
+path follows the existing run sheet: isolate only that loader's writer
+connections at 60–<70%, restore them, and attest the same durable
+checkpoint, full graph, and unchanged source. It cannot consume the
+4.4 process approval. For Neo4j 4.4.48 source interruption, the offline
+loader now arms at 40–<45% and requires a separate source approval
+pinning the original frozen container. An independently operated
+stop/start of that container must match the arm and the worker's
+observed Bolt source failure before the loader can resume the same
+configuration, generation and checkpoint. The loader never dispatches
+the stop or start. Full target, unchanged source-after and process exit
+zero are still required. The 5.26.30 loader reboot now has a separate
+offline two-phase launcher: arm at 75–<80%, require a single correlated
+restart of the exact loader and a new boot ID, restore the pinned
+read-only fixture if needed, then resume the same job without DDL.
+Completion requires all 561 target ranges and unchanged source-after
+evidence. The offline r3 candidate is sealed against `fb7210b`, with the
+three frozen oracles unchanged. No Neo4j P2 route is qualified on Azure; the 4.4 source
+operator and 5.26 loader reboot still require separately approved live
+preparation and qualification.
+
+On December 2, the local Neo4j 4.4.48 source rehearsal matched the full
+56-million-row base across 561 canonical ranges and both 560,000-row
+standalone deltas across 18 ranges each. Raw fixture generation through
+frozen verification took 1h07m03s, including 30m52s to seed and stop and
+5m10s to seal and read back the store. This is native source evidence,
+not an Azure migration result or a bound on Azure prelaunch time. The
+approved `20261202-w01` start window expired without either Azure lane
+being deployed; live qualification requires a new execution window.
+The offline operator now chains original worker and source placement,
+private writer and endpoint, AGE/Entra configuration, SQL and migration
+evidence, and snapshot-first retirement. Neither mock readbacks nor a
+successful control-plane association qualify the route. A successor
+requires a new sealed wave and an uninterrupted window; if SQL reports
+pending AGE settings, stop rather than injecting a restart into clean.
+
+On December 5–6, sealed wave `20261206-w13` (`preparedSha256 =
+32aa6d4f5a96143e20495088637190053fa2e905b23d754cdd83e119fc9b3ad5`,
+`qualification.test` SHA-256
+`941d5af29a273d1be12bd643852829d1d0ed9b974f662dc0774e34d504ffa278`)
+completed the full private Neo4j 4.4.48 → HorizonDB PG17 (`17.11`) and PG18
+(`18.6`) clean pair in Japan East zone 1 using private endpoints (`10.86.1.6`
+and `10.86.1.7`), isolated source subnets `10.86.3.64/28` (`10.86.3.68`) and
+`10.86.3.80/28` (`10.86.3.84`), and AGE `1.8.0`. Both lanes passed full
+56,000,000-row fixture generation, loopback TLS seeding, source disk detach
+and private source VM boot, writer SQL verification, and `source-before`
+canonical parity (PG17 SHA-256
+`0e25fc1172a7ac08475a66efeb0da8474fa1144b97c1aa4e2638484f397fd2aa`, PG18
+SHA-256 `ffdd77d996d544f00b712b29f30d7023c637186a850f813bf73c7ca919b8ff8e`).
+Both `agefreighter-p2-neo4j-clean.service` units ran with `NRestarts=0` and
+passed `create` (56,000,000 rows / 561 ranges), `replace` (56,000,000 rows /
+561 ranges with atomic generation switch `1 -> 2` and retained backup digest),
+`append` (560,000 delta rows / 56,560,000 final rows across 577 ranges),
+`upsert` (560,000 delta rows / 56,560,000 final rows across 577 ranges), and
+unchanged `source-after` parity (597 total source ranges per lane), exiting
+`0` at 04:38:37 JST on PG17 and 05:02:21 JST on PG18. Terminal clean-evidence
+readback succeeded on both lanes (`clean-evidence-pg17-verified.json` SHA-256
+`9deda14eb39b7d42695471096cf39bd5412e9388be6f93b64edfecdbcabe658b` /
+`cleanSuiteSha256 = 874ea7191165191efa895b7cc1695d7cd2794d0f837771b717b4449d45afc00d`,
+`clean-evidence-pg18-verified.json` SHA-256
+`aa7c8374107be17c0ab801f8cecb1aad2db36b9679dbb967a73ca8b82cea0895` /
+`cleanSuiteSha256 = a63f231445d655ead2c890b894c1edeef315eaa2a7b7edc405a6744720f70881`):
+**8/8 Neo4j 4.4.48 clean target cases, 2/2 terminal suites**. Following user
+approval for immediate retirement and snapshot cleanup, both W13 resource
+groups were retired snapshot-first and verified absent via the unmodified
+sealed retirement verifier at 10:37:32 JST (`guard-retirement-readback.json`
+SHA-256 `077f3a46574842cf8448db9427471ad31ad1b8eecadc29983854a454e1e4fe43`),
+and all 81 snapshots in `rg-agefreighter-horizon-tiny-20261118` were deleted
+(`0` remaining; post-retirement December forecast **USD 3,364.33**, posted
+**USD 1,066.68**, SHA-256
+`a731c63adaf45b6d45d3e3e9924bc587b60921da32032945ca3967a3b4c6d5de`).
+
+On December 6, following user authorization to execute the remaining P2 waves
+in parallel up to the cost-guard ceiling, `20261206-w14` (`preparedSha256 =
+9f3bcaad0489d829b8d990042a2f70733fa3c400f80eb8b0b857fe4d9d91cf94`,
+`candidateManifestSha256 =
+e702b699a95b64fafb47efe3a84dd38e01c852606124e25e158c26c91bf39060`) and
+`20261206-w15` (`preparedSha256 =
+4bc32bf03038148d2d94ff417ebdc83194e4c4bc032dc2e9f9d60dfdc992dd86`,
+`candidateManifestSha256 =
+449e461ba3c1f35015b5e2d5a42de8c8d8236d0238de39fc6505456dd864a17d`) were
+enrolled and launched simultaneously (64 `Standard_EDv5` vCPUs total). W14
+completed both Neo4j 4.4.48 recovery qualifications: PG17 `process` recovery
+(`SIGKILL` at 14,000,000 rows / 25%, same-job/checkpoint/generation resume to
+56,000,000 rows / 561 ranges and unchanged `source-after`,
+`clean-evidence-pg17-verified.json` SHA-256
+`6d8e07fae0eacc3dfcc6adf65270253267285af302b1519cfdb9881c6549a456`) and PG18
+`source` recovery (`afhp2-neo4j44-fixture` stop/start at 22,400,000 rows / 40%
+with worker exit `79`, same-job/checkpoint/generation resume to 56,000,000
+rows / 561 ranges and unchanged `source-after`,
+`clean-evidence-pg18-verified.json` SHA-256
+`6d8fa8ceac81885e877999c3f65af34718a0a6004234f79780a082646a6714b1`). W14 was
+immediately retired snapshot-first and verified via the unmodified sealed
+retirement verifier at 17:44:41 JST (`guard-retirement-readback.json` SHA-256
+`2b8c2531c1c67755cc809161794a86e1a0eddcf8d46bead5836f55933c2f4896`), freeing
+32 vCPUs for `20261206-w16` (`preparedSha256 =
+ff5baa2772ba43364584d440372b8469231d0c52dca940b9180ba368707068f7`,
+`candidateManifestSha256 =
+c0e064a8526a637fa7b3fc0d40dc90866f6c56fc4c397db1e1d36b6679d2d8e4`: Neo4j
+5.26.30 `target` connectivity fault recovery on PG17 and `loader VM reboot`
+recovery on PG18). W15 then completed all eight Neo4j 5.26.30 clean migration
+cases (`create`, `replace` with atomic generation switch `1 -> 2` and retained
+backup, `append`, `upsert`, and unchanged `source-after` on both PG17 and PG18:
+`clean-evidence-pg17-verified.json` SHA-256
+`b57a1c53ca5b6a3b5ff7392e95cf0da61f61fd3030aa1ab794b898e7c5bd5671`,
+`clean-evidence-pg18-verified.json` SHA-256
+`a39d001b890ce6bd937ad4451bfde18771854695df0e39e14e3628cfbc79c3f1`) and was
+immediately retired snapshot-first and verified at 20:35:30 JST
+(`guard-retirement-readback.json` SHA-256
+`2a8a20775b0bf5002d08d4a21149359be353c15fe433af3d1365af8677657d6a`, followed
+by temporary snapshot, subnet, and schedule cleanup). W16 then completed Neo4j
+5.26.30 `target` connectivity fault recovery on PG17 (1,420/2,800 batches /
+63.6% committed, local `iptables` TCP/5432 drop/restore with worker exit `78`,
+same-job/checkpoint/generation resume to 56,000,000 rows / 561 ranges and
+unchanged `source-after`: `clean-evidence-pg17-verified.json` SHA-256
+`4e4289ffae025cd786d6f07d1938936dc2a0e7d8f84b847bdfae23cdeeb2ef94`), and W18
+(`20261206-w18`, `preparedSha256 =
+689d8549e99b67bfdd662615426f57c1a05085521fd206ee47a544f57ac19107`) completed
+the final Neo4j 5.26.30 `loader VM reboot` recovery on PG18 (1,600/2,800
+batches / 75.0% committed, Azure VM `restart` with boot ID change
+`c60d18ca-7e1b-486d-b48c-9477c858fd93` ->
+`ec79893d-8df3-49da-b62c-3d6f5281c595`, same-job/checkpoint/generation resume
+to 56,000,000 rows / 561 ranges and unchanged `source-after`:
+`clean-evidence-pg18-verified.json` SHA-256
+`eb9c8934103453f27eae8758856a0502db2b6c090caf4ac33f9c5d3fa6fb69b1`). All P2
+resource groups, temporary snapshots, source subnets, NSGs, Automation
+schedules, and runbooks have been deleted and verified absent (`0` remaining).
+
+On November 27, standalone P2 Gremlin backing-document exports for
+append and upsert independently matched all 18 partition-aware
+canonical ranges and 560,000 input rows each in the offline production
+decoder. These are source fixture receipts, not final-graph oracles
+and not proof of Cosmos ingestion, live source immutability or target
+migration. Keep the three proofs separate.
+
+The offline Cosmos identity/ETag verifier checks the pinned fixture membership
+without cross-partition ordering. It scans indexed label projections and a
+separate all-document count projection, for both NoSQL and Gremlin backing
+documents. Offline before/after scans of both standalone P2 deltas per layout
+matched all 560,000 rows and 18 ranges per delta despite reversing the query
+order. On November 28, simulated pagers streamed the frozen 56-million-row
+base for both layouts. Each layout matched all 561 ranges after reversing
+rows within pages and changing page sizes (61,600 vs. 83,656 pages, including
+the pass for unknown labels). This checks full fixture membership and ETag
+comparison at P2 size without contacting Cosmos. Add measured source-before
+and source-after scan time and RU to each proposed lease, including the
+second pass for unknown labels. Confirm the queries and index policy on
+a separately approved private canary; actual Azure costs and runtime are
+still unmeasured.
+The source-only worker now binds scans to the independently pinned seed/access
+readback, lease, VM reader identity, two private endpoints and container resource
+IDs. The pinned SDK's regional routing and empty-page continuation were verified
+against offline responses; no Azure reader or target was launched.
+The tiny source-only canary uses a separately admitted disposable account
+and the same two projections against a pinned 560-row fixture for one
+layout. It requires live continuation and reports metered page charges
+within a four-minute scan window. Its distinct receipt and account cannot
+admit a full P2 run. The canary still needs an approved live lease.
+
+For Cosmos, the four clean cases alone project **15.91–22.65h** per route,
+before provisioning, independent source checks, and retirement. When all
+four cases do not fit in one lease, preserve their dependencies:
+
+1. In one lease, create the base, perform full `replace`, and verify
+   atomic visibility plus the new and retained graph roots. The P1-based
+   create-plus-replace subtotal is **14.18–19.65h**, before the extra
+   backup pass and reserves. Admit only if the measured estimate including
+   those stages fits the 24-hour ceiling.
+2. In a separate fresh lease, create and verify the base again, then run
+   the 1% `append` followed by the 1% `upsert`. The subtotal with repeated
+   create is **8.84–12.74h**; both deltas still require full-graph parity.
+3. Use a fresh target and one original job per separately leased recovery
+   case. Keep each initial/resume pair in the same lease without reducing
+   its digest or source-proof requirements. The single-case subtotal is
+   **7.43–10.12h**; validate the original checkpoint and fault proof before
+   crediting any result.
+
+The offline split clean runner now enforces groups 1 and 2, each starting
+from a fresh database. It verifies Gremlin target and retained-backup
+identities with the partition-aware comparator. The runner admitted all six
+frozen NoSQL/Gremlin final-graph oracles offline, rejecting cross-layout
+oracles and standalone delta roots. The one-shot launcher requires process
+exit zero and binds all selected target proofs and unchanged source-after
+in the same lease. A partial target group or an active unit is not a pass.
+The launcher was verified offline; this does not validate group 3 or
+establish measured Azure case budgets.
+
+Treat the repeated base and any separately retained or reseeded Cosmos
+source as additional billed work and independently approved scope. No
+writer or source is left running across leases by default. At the P1
+pacing, multiplying the 1.3–1.4h source stage by 10 gives a separate
+**13–14h per layout** sensitivity, or USD 140.40–151.20 in 60,000-RU/s
+charges for one seed per layout, before loader hours and storage. Seeding
+one layout twice or leaving it provisioned between leases raises this
+estimate. Require partition telemetry and the existing five-minute
+throttle stop; do not assume faster seeding or grant wider source access.
+
+The three illustrative USD 475 reservations plus the Cosmos lane-only
+estimate total **USD 3,139.97**. Repeating each Cosmos base once adds
+35.01 lane-hours (USD 267.30); even one seed per layout at the lower RU
+estimate brings the subtotal to **USD 3,688.07**. That is before source
+retention or reseeding, seeder VMs, storage, reserves, Neo4j tuning, and
+unrelated spend. Do not book against the cap alone. Recompute commitments,
+posted spend and lag reserve after w04 retirement; stagger later waves
+across billing months if fresh headroom below USD 5,250 is insufficient.
+
 Keep all data-plane traffic in Japan East with TLS and minimum scoped
 identities. Source services and retained evidence use private endpoints/private
 DNS; no public VM IP or public Cosmos endpoint is approved. HorizonDB may use
@@ -933,8 +1952,20 @@ runner, not the isolated migration worker. The writer start window is 65 to
 it. Leave the default PG17 parameter group in place and run read-only SQL
 against `postgres`. If the first observed expiry is not reproduced or there
 is insufficient time for a verified reconnect, stop and retire the
-disposable scope rather than extending it. The probe does not qualify AGE
-or count toward the CSV migration cases.
+disposable scope rather than extending it. A passing private receipt binds
+the initial read, observed expiries, replacement observation, and new
+read-only connection to one timeline. Both sessions must verify client-side
+TLS, and the new connection and backend must complete the read after the
+original expiry and before the replacement expires and the probe deadline.
+By default this proves only read-only reconnection. For a separately
+authorized write probe on the same disposable writer and lease,
+`run-horizondb-p1-renewal.sh --temporary-write` additionally commits and
+reads back one row in a session-local PostgreSQL temporary table on the
+new authenticated backend. The probe verifies the write before the
+replacement expires and the lease cutoff. It does not create persistent
+tables or qualify AGE support, CSV migration, or continued progress of an
+existing job. Its private receipt is `credential-renewal-temporary-write.json`;
+it never replaces the read-only receipt.
 The `TestHorizonDBP1CSVPG17Integration` Linux test binary requires
 `AGEFREIGHTER_REQUIRE_HORIZON_P1_CSV_PG17=1` and
 `AGEFREIGHTER_HORIZON_P1_RECEIPT` pointing to the externally verified admission
@@ -1389,16 +2420,18 @@ approval delays. This is not a promised completion date.
 
 ## Monthly budget and stop envelope
 
-The **$3,750/month budget is not all available**: month-to-date reported spend
-is now queryable, but unposted accrual must still be estimated. Provisionally
-allocate $3,000 to test consumption and retain $750 as monthly reserve,
-subtracting unrelated spend first. Do not treat the budget or alerts as
-automatic enforcement.
+The original model used **$3,750/month**, provisionally allocating $3,000 to
+test consumption and $750 to monthly reserve. From December 2026 onward,
+the approved qualification cap is **$5,250/month**, not free headroom.
+Subtract posted and committed costs, including unrelated spend, and
+retain the applicable posting-lag and cleanup reserves. Do not treat the
+budget or alerts as automatic enforcement.
 
 The central estimate fits only if these assumptions are validated. The higher
-case exceeds the monthly budget: split remaining waves across billing months,
-reduce measured costs without dropping required cases, or obtain a larger
-explicit envelope. P0/P1 RU and storage measurements decide this before P2/P3.
+case exceeded the original $3,750 cap. If the refreshed projection exceeds
+available headroom, split remaining waves across billing months or reduce
+measured costs without dropping required cases. P0/P1 RU and storage
+measurements inform this before P2/P3.
 Reducing concurrency alone does not divide total billed work or Cosmos RU.
 
 Four always-on target/loader lanes alone cost **$6,526.92 per 730-hour month**,

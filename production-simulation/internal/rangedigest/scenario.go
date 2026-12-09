@@ -110,6 +110,10 @@ func ScenarioManifest(ctx context.Context, paths Scenario, rangeRows int64, grem
 	for _, spec := range input.base.Plan.VertexSpecs {
 		vertices[spec.Label] = spec
 	}
+	added := map[string]fixture.VertexSpec{}
+	for _, spec := range input.added.Plan.VertexSpecs {
+		added[spec.Label] = spec
+	}
 	for i, spec := range input.base.Plan.EdgeSpecs {
 		convert := func(row []string) (int64, []byte, error) {
 			if gremlin {
@@ -122,28 +126,10 @@ func ScenarioManifest(ctx context.Context, paths Scenario, rangeRows int64, grem
 		if paths.Append != "" {
 			appendFirst = input.added.Plan.EdgeSpecs[i].FirstKey
 			convertAppend = func(row []string) (int64, []byte, error) {
-				if len(row) != 9 {
-					return 0, nil, errors.New("append edge column count differs")
-				}
-				endpoints := make(map[string]fixture.VertexSpec, len(vertices))
-				for name, vertex := range vertices {
-					endpoints[name] = vertex
-				}
-				for column, name := range []string{spec.Start, spec.End} {
-					key, err := strconv.ParseInt(row[column+2], 10, 64)
-					if err != nil {
-						return 0, nil, err
-					}
-					for _, added := range input.added.Plan.VertexSpecs {
-						if added.Label == name && key >= added.FirstKey && key < added.FirstKey+added.Count {
-							endpoints[name] = added
-						}
-					}
-				}
 				if gremlin {
-					return gremlinFixtureEdge(spec, endpoints, row)
+					return gremlinFixtureEdgeWithAppend(spec, vertices, added, row)
 				}
-				return fixtureEdge(spec, endpoints, row)
+				return fixtureEdgeWithAppend(spec, vertices, added, row)
 			}
 		}
 		if err := digestScenarioLabel(ctx, paths, input, "e", spec.Type, spec.FirstKey, spec.Count,

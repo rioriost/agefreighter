@@ -232,7 +232,7 @@ func (runner *Runner) produce(
 
 	for {
 		item, err := iterator.Next(ctx)
-		if errors.Is(err, io.EOF) {
+		if err == io.EOF {
 			return
 		}
 		if err != nil {

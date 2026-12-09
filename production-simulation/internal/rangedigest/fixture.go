@@ -25,6 +25,37 @@ func GremlinFixtureManifest(ctx context.Context, manifestPath string, rangeRows 
 	return fixtureManifest(ctx, manifestPath, rangeRows, true)
 }
 
+// DeltaFixtureManifest digests only the input delta for connector parity.
+// ScenarioManifest is the oracle for the complete graph after applying it.
+func DeltaFixtureManifest(ctx context.Context, basePath, deltaPath string, rangeRows int64) (Manifest, error) {
+	return deltaFixtureManifest(ctx, basePath, deltaPath, rangeRows, false)
+}
+
+// GremlinDeltaFixtureManifest uses the base and delta key ranges to derive
+// partition-qualified identities for standalone connector input.
+func GremlinDeltaFixtureManifest(ctx context.Context, basePath, deltaPath string, rangeRows int64) (Manifest, error) {
+	return deltaFixtureManifest(ctx, basePath, deltaPath, rangeRows, true)
+}
+
+func deltaFixtureManifest(ctx context.Context, basePath, deltaPath string, rangeRows int64, gremlin bool) (Manifest, error) {
+	if ctx == nil {
+		return Manifest{}, errors.New("context is required")
+	}
+	base, err := fixturemodel.Verify(basePath)
+	if err != nil {
+		return Manifest{}, err
+	}
+	delta, err := fixturemodel.Verify(deltaPath)
+	if err != nil {
+		return Manifest{}, err
+	}
+	if base.Delta != nil || delta.Delta == nil || delta.Delta.BaseRoot != base.RootSHA256 ||
+		delta.Seed != base.Seed || delta.Plan.Phase != base.Plan.Phase {
+		return Manifest{}, errors.New("delta does not match the pinned original base fixture")
+	}
+	return digestFixtureManifest(ctx, deltaPath, delta, base.Plan.VertexSpecs, rangeRows, gremlin)
+}
+
 func fixtureManifest(ctx context.Context, manifestPath string, rangeRows int64, gremlin bool) (Manifest, error) {
 	if ctx == nil {
 		return Manifest{}, errors.New("context is required")
@@ -36,6 +67,12 @@ func fixtureManifest(ctx context.Context, manifestPath string, rangeRows int64, 
 	if fixtureManifest.Delta != nil {
 		return Manifest{}, errors.New("delta digests require their base scenario")
 	}
+	return digestFixtureManifest(ctx, manifestPath, fixtureManifest, fixtureManifest.Plan.VertexSpecs, rangeRows, gremlin)
+}
+
+func digestFixtureManifest(ctx context.Context, manifestPath string, fixtureManifest fixturemodel.Manifest,
+	endpointSpecs []fixturemodel.VertexSpec, rangeRows int64, gremlin bool,
+) (Manifest, error) {
 	builder, err := newRangeBuilder(rangeRows)
 	if err != nil {
 		return Manifest{}, err
@@ -63,8 +100,14 @@ func fixtureManifest(ctx context.Context, manifestPath string, rangeRows int64, 
 		}
 	}
 	vertices := make(map[string]fixturemodel.VertexSpec, len(fixtureManifest.Plan.VertexSpecs))
-	for _, spec := range fixtureManifest.Plan.VertexSpecs {
+	for _, spec := range endpointSpecs {
 		vertices[spec.Label] = spec
+	}
+	added := make(map[string]fixturemodel.VertexSpec)
+	if fixtureManifest.Delta != nil && fixtureManifest.Delta.Kind == fixturemodel.DeltaAppend {
+		for _, spec := range fixtureManifest.Plan.VertexSpecs {
+			added[spec.Label] = spec
+		}
 	}
 	for _, spec := range fixtureManifest.Plan.EdgeSpecs {
 		if err := builder.begin("e", spec.Type); err != nil {
@@ -73,9 +116,9 @@ func fixtureManifest(ctx context.Context, manifestPath string, rangeRows int64, 
 		paths := fixturePaths(fixtureManifest, "edge", spec.Type)
 		rows, err := digestFixtureFiles(ctx, root, paths, func(row []string) (int64, []byte, error) {
 			if gremlin {
-				return gremlinFixtureEdge(spec, vertices, row)
+				return gremlinFixtureEdgeWithAppend(spec, vertices, added, row)
 			}
-			return fixtureEdge(spec, vertices, row)
+			return fixtureEdgeWithAppend(spec, vertices, added, row)
 		}, builder)
 		if err != nil {
 			return Manifest{}, err
@@ -212,6 +255,14 @@ func fixtureEdge(
 	vertices map[string]fixturemodel.VertexSpec,
 	row []string,
 ) (int64, []byte, error) {
+	return fixtureEdgeWithAppend(spec, vertices, nil, row)
+}
+
+func fixtureEdgeWithAppend(
+	spec fixturemodel.EdgeSpec,
+	vertices, added map[string]fixturemodel.VertexSpec,
+	row []string,
+) (int64, []byte, error) {
 	if len(row) != 9 {
 		return 0, nil, fmt.Errorf("edge has %d columns", len(row))
 	}
@@ -239,11 +290,11 @@ func fixtureEdge(
 	if err != nil {
 		return 0, nil, err
 	}
-	startID, err := fixtureExternalID(vertices[spec.Start], startKey)
+	startID, err := fixtureExternalID(fixtureEndpointSpec(vertices, added, spec.Start, startKey), startKey)
 	if err != nil {
 		return 0, nil, err
 	}
-	endID, err := fixtureExternalID(vertices[spec.End], endKey)
+	endID, err := fixtureExternalID(fixtureEndpointSpec(vertices, added, spec.End, endKey), endKey)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -261,6 +312,13 @@ func fixtureEdge(
 		return 0, nil, err
 	}
 	return key, edgeLine(spec.Type, key, row[1], startID, endID, encoded), nil
+}
+
+func fixtureEndpointSpec(vertices, added map[string]fixturemodel.VertexSpec, label string, key int64) fixturemodel.VertexSpec {
+	if v, ok := added[label]; ok && key >= v.FirstKey && key < v.FirstKey+v.Count {
+		return v
+	}
+	return vertices[label]
 }
 
 func canonicalTimestamp(value string) (string, error) {

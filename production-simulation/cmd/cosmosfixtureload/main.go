@@ -40,6 +40,7 @@ type document struct {
 type workItem struct {
 	body         []byte
 	partitionKey string
+	bodies       [][]byte
 }
 
 // The gateway cannot serve cross-partition TOP/aggregate queries directly.
@@ -80,14 +81,19 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	maxCharge := flags.Float64("max-request-charge", 0, "stop after this observed RU budget; zero leaves the existing unbounded mode")
 	maxWrites := flags.Int("max-writes-per-second", 0, "pace all item write attempts, including retries; zero disables pacing")
 	timeout := flags.Duration("timeout", 0, "bound complete preparation, including remote verification")
+	clientID := flags.String("client-id", "", "optional user-assigned managed identity client ID")
+	batchSize := flags.Int("batch-size", 1, "items per partition-scoped transactional batch (1 uses single-item upsert)")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
 	if *endpoint == "" || *input == "" || *database == "" || *containerName == "" {
 		return errors.New("endpoint, input, database and container are required")
 	}
-	if *workers < 1 || *workers > 256 {
-		return errors.New("workers must be between 1 and 256")
+	if *workers < 1 || *workers > 1024 {
+		return errors.New("workers must be between 1 and 1024")
+	}
+	if *batchSize < 1 || *batchSize > 100 {
+		return errors.New("batch-size must be between 1 and 100")
 	}
 	if math.IsNaN(*maxCharge) || math.IsInf(*maxCharge, 0) || *maxCharge < 0 || *timeout < 0 {
 		return errors.New("request-charge limit and timeout must be finite and nonnegative")
@@ -113,7 +119,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return fmt.Errorf("expected 18 JSONL files, found %d", len(files))
 	}
 
-	credential, err := azidentity.NewManagedIdentityCredential(nil)
+	var idOpts *azidentity.ManagedIdentityCredentialOptions
+	if *clientID != "" {
+		idOpts = &azidentity.ManagedIdentityCredentialOptions{ID: azidentity.ClientID(*clientID)}
+	}
+	credential, err := azidentity.NewManagedIdentityCredential(idOpts)
 	if err != nil {
 		return fmt.Errorf("create managed identity credential: %w", err)
 	}
@@ -127,6 +137,17 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		}
 		options = &azcosmos.ClientOptions{ClientOptions: policy.ClientOptions{
 			PerRetryPolicies: []policy.Policy{charges},
+		}}
+	} else if *batchSize > 1 {
+		options = &azcosmos.ClientOptions{ClientOptions: policy.ClientOptions{
+			Transport: &http.Client{
+				Transport: &http.Transport{
+					MaxIdleConns:        *workers * 2,
+					MaxIdleConnsPerHost: *workers * 2,
+					MaxConnsPerHost:     *workers * 2,
+					IdleConnTimeout:     90 * time.Second,
+				},
+			},
 		}}
 	}
 	client, err := azcosmos.NewClient(*endpoint, credential, options)
@@ -161,7 +182,14 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		go func() {
 			defer group.Done()
 			for item := range items {
-				itemErr := upsertWithRetry(loadCtx, containerClient, item)
+				var itemErr error
+				n := int64(1)
+				if len(item.bodies) > 0 {
+					n = int64(len(item.bodies))
+					itemErr = upsertBatchWithRetry(loadCtx, containerClient, item.partitionKey, item.bodies)
+				} else {
+					itemErr = upsertWithRetry(loadCtx, containerClient, item)
+				}
 				if itemErr != nil {
 					select {
 					case errCh <- itemErr:
@@ -170,8 +198,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 					}
 					return
 				}
-				count := loaded.Add(1)
-				if count%100000 == 0 {
+				prev := loaded.Load()
+				count := loaded.Add(n)
+				if count/100000 > prev/100000 {
 					fmt.Fprintf(stderr, "loaded %d documents\n", count)
 				}
 			}
@@ -180,7 +209,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 
 	fileCounts := make(map[string]int, len(files))
 	hashes := make(map[string]string, len(files))
-	readErr := streamFiles(loadCtx, files, items, fileCounts, hashes)
+	var partitions []string
+	var readErr error
+	if *batchSize > 1 {
+		partitions, readErr = streamFilesBatched(loadCtx, files, *batchSize, items, fileCounts, hashes)
+	} else {
+		readErr = streamFiles(loadCtx, files, items, fileCounts, hashes)
+	}
 	close(items)
 	group.Wait()
 	select {
@@ -192,7 +227,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return readErr
 	}
 
-	remoteRows, err := countRemote(ctx, containerClient)
+	var remoteRows int64
+	if *batchSize > 1 && len(partitions) > 0 {
+		remoteRows, err = countRemotePartitions(ctx, containerClient, partitions, *workers)
+	} else {
+		remoteRows, err = countRemote(ctx, containerClient)
+	}
 	if err != nil {
 		return err
 	}
@@ -327,7 +367,7 @@ func requireEmptyPages(ctx context.Context, pager itemPager) error {
 }
 
 func upsertWithRetry(ctx context.Context, container *azcosmos.ContainerClient, item workItem) error {
-	const maxAttempts = 20
+	const maxAttempts = 2000
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		_, err := container.UpsertItem(
 			ctx,
@@ -358,7 +398,7 @@ func isRetryable(err error) bool {
 		return false
 	}
 	switch responseError.StatusCode {
-	case http.StatusRequestTimeout, http.StatusTooManyRequests,
+	case http.StatusRequestTimeout, http.StatusGone, http.StatusTooManyRequests, 449,
 		http.StatusInternalServerError, http.StatusBadGateway,
 		http.StatusServiceUnavailable, http.StatusGatewayTimeout:
 		return true
@@ -376,6 +416,15 @@ func retryDelay(attempt int, key string) time.Duration {
 	hasher := fnv.New32a()
 	_, _ = hasher.Write([]byte(key))
 	jitter := time.Duration(hasher.Sum32()%1000) * time.Millisecond
+	return base + jitter
+}
+
+func batchRetryDelay(attempt int, key string) time.Duration {
+	exponent := min(attempt, 4)
+	base := 100 * time.Millisecond * time.Duration(1<<exponent)
+	hasher := fnv.New32a()
+	_, _ = hasher.Write([]byte(key))
+	jitter := time.Duration(hasher.Sum32()%250) * time.Millisecond
 	return base + jitter
 }
 
@@ -451,3 +500,229 @@ func countRemote(ctx context.Context, container *azcosmos.ContainerClient) (int6
 	}
 	return total, nil
 }
+
+func upsertBatchWithRetry(ctx context.Context, container *azcosmos.ContainerClient, pk string, bodies [][]byte) error {
+	const maxAttempts = 2000
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		tb := container.NewTransactionalBatch(azcosmos.NewPartitionKeyString(pk))
+		for _, body := range bodies {
+			tb.UpsertItem(body, nil)
+		}
+		resp, err := container.ExecuteTransactionalBatch(ctx, tb, &azcosmos.TransactionalBatchOptions{EnableContentResponseOnWrite: false})
+		if err == nil && resp.Success {
+			return nil
+		}
+		retryable := err != nil && isRetryable(err)
+		if err == nil && !resp.Success {
+			for _, op := range resp.OperationResults {
+				if op.StatusCode == http.StatusTooManyRequests || op.StatusCode == http.StatusRequestTimeout ||
+					op.StatusCode == http.StatusServiceUnavailable || op.StatusCode == http.StatusInternalServerError ||
+					op.StatusCode == http.StatusBadGateway || op.StatusCode == http.StatusGatewayTimeout ||
+					op.StatusCode == 449 {
+					retryable = true
+					break
+				}
+			}
+			if !retryable {
+				return fmt.Errorf("transactional batch for %s failed with operation statuses", pk)
+			}
+		}
+		if !retryable || attempt == maxAttempts-1 {
+			if err != nil {
+				return err
+			}
+			return fmt.Errorf("Cosmos transactional batch retry budget exhausted for %s", pk)
+		}
+		timer := time.NewTimer(batchRetryDelay(attempt, pk))
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+	return errors.New("Cosmos transactional batch retry budget exhausted")
+}
+
+func streamFilesBatched(ctx context.Context, files []string, batchSize int, items chan<- workItem, counts map[string]int, hashes map[string]string) ([]string, error) {
+	streamCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var mu sync.Mutex
+	seen := make(map[string]struct{})
+	flush := func(pk string, bodies [][]byte) error {
+		if len(bodies) == 0 {
+			return nil
+		}
+		select {
+		case items <- workItem{partitionKey: pk, bodies: bodies}:
+			return nil
+		case <-streamCtx.Done():
+			return streamCtx.Err()
+		}
+	}
+	fileCh := make(chan string, len(files))
+	for _, path := range files {
+		fileCh <- path
+	}
+	close(fileCh)
+	errCh := make(chan error, 1)
+	var wg sync.WaitGroup
+	for range len(files) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for path := range fileCh {
+				file, err := os.Open(path)
+				if err != nil {
+					select {
+					case errCh <- fmt.Errorf("open %s: %w", filepath.Base(path), err):
+						cancel()
+					default:
+					}
+					return
+				}
+				base := filepath.Base(path)
+				hash := sha256.New()
+				reader := bufio.NewReaderSize(io.TeeReader(file, hash), 1<<20)
+				pending := make(map[string][][]byte)
+				localSeen := make(map[string]struct{})
+				localCount := 0
+				var fileErr error
+				for {
+					line, readErr := reader.ReadBytes('\n')
+					line = bytes.TrimSpace(line)
+					if len(line) > 0 {
+						var decoded document
+						if err := json.Unmarshal(line, &decoded); err != nil {
+							fileErr = fmt.Errorf("decode %s: %w", base, err)
+							break
+						}
+						if decoded.PartitionKey == "" {
+							fileErr = fmt.Errorf("%s contains an empty partitionKey", base)
+							break
+						}
+						pk := decoded.PartitionKey
+						localSeen[pk] = struct{}{}
+						pending[pk] = append(pending[pk], bytes.Clone(line))
+						localCount++
+						if len(pending[pk]) >= batchSize {
+							batch := pending[pk]
+							delete(pending, pk)
+							if err := flush(pk, batch); err != nil {
+								fileErr = err
+								break
+							}
+						}
+					}
+					if readErr != nil {
+						if errors.Is(readErr, io.EOF) {
+							break
+						}
+						fileErr = fmt.Errorf("read %s: %w", base, readErr)
+						break
+					}
+				}
+				file.Close()
+				if fileErr == nil {
+					for pk, batch := range pending {
+						delete(pending, pk)
+						if err := flush(pk, batch); err != nil {
+							fileErr = err
+							break
+						}
+					}
+				}
+				if fileErr != nil {
+					select {
+					case errCh <- fileErr:
+						cancel()
+					default:
+					}
+					return
+				}
+				digest := hex.EncodeToString(hash.Sum(nil))
+				mu.Lock()
+				counts[base] = localCount
+				hashes[base] = digest
+				for pk := range localSeen {
+					seen[pk] = struct{}{}
+				}
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	select {
+	case err := <-errCh:
+		return nil, err
+	default:
+	}
+	partitions := make([]string, 0, len(seen))
+	for pk := range seen {
+		partitions = append(partitions, pk)
+	}
+	sort.Strings(partitions)
+	return partitions, nil
+}
+
+func countRemotePartitions(ctx context.Context, container *azcosmos.ContainerClient, partitions []string, workers int) (int64, error) {
+	countCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	work := make(chan string, len(partitions))
+	for _, pk := range partitions {
+		work <- pk
+	}
+	close(work)
+	var total atomic.Int64
+	errCh := make(chan error, 1)
+	var wg sync.WaitGroup
+	for range min(workers, len(partitions)) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for pk := range work {
+				pager := container.NewQueryItemsPager(
+					countProjection,
+					azcosmos.NewPartitionKeyString(pk),
+					&azcosmos.QueryOptions{PageSizeHint: 10000},
+				)
+				var partCount int64
+				for pager.More() {
+					var page azcosmos.QueryItemsResponse
+					var err error
+					for attempt := range 20 {
+						page, err = pager.NextPage(countCtx)
+						if err == nil || !isRetryable(err) || attempt == 19 {
+							break
+						}
+						timer := time.NewTimer(retryDelay(attempt, pk))
+						select {
+						case <-countCtx.Done():
+							timer.Stop()
+							err = countCtx.Err()
+						case <-timer.C:
+						}
+					}
+					if err != nil {
+						select {
+						case errCh <- fmt.Errorf("query partition %s count: %w", pk, err):
+							cancel()
+						default:
+						}
+						return
+					}
+					partCount += int64(len(page.Items))
+				}
+				total.Add(partCount)
+			}
+		}()
+	}
+	wg.Wait()
+	select {
+	case err := <-errCh:
+		return 0, err
+	default:
+		return total.Load(), nil
+	}
+}
+

@@ -115,6 +115,24 @@ func (builder *rangeBuilder) flush() {
 	builder.digest = sha256.New()
 }
 
+func (builder *rangeBuilder) appendBuilder(other *rangeBuilder) {
+	for _, leaf := range other.leaves {
+		builder.leaves = append(builder.leaves, leaf)
+		fmt.Fprintf(
+			builder.root,
+			"%s\x00%s\x00%d\x00%d\x00%d\x00%d\x00%s\n",
+			leaf.Kind,
+			leaf.Name,
+			leaf.RangeIndex,
+			leaf.StartKey,
+			leaf.EndKey,
+			leaf.Rows,
+			leaf.SHA256,
+		)
+	}
+	builder.total += other.total
+}
+
 func (builder *rangeBuilder) result(source, fixtureRoot, graph, jobID string) Manifest {
 	return Manifest{
 		Version: ManifestVersion, CanonicalVersion: CanonicalVersion,

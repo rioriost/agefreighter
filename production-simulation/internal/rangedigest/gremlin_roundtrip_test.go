@@ -115,6 +115,49 @@ func TestGremlinPortableCanonicalParity(t *testing.T) {
 	}
 }
 
+func TestGremlinStandaloneDeltasMatchBackingDocuments(t *testing.T) {
+	ctx, dir := t.Context(), t.TempDir()
+	base := filepath.Join(dir, "base")
+	if _, err := fixture.Generate(ctx, fixture.GenerateConfig{
+		Phase: fixture.PhaseP0, Output: base, Seed: 20260829, Shards: 4, Workers: 2,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	base = filepath.Join(base, "manifest.json")
+	for _, mode := range []fixture.DeltaKind{fixture.DeltaAppend, fixture.DeltaUpsert} {
+		t.Run(string(mode), func(t *testing.T) {
+			raw := filepath.Join(dir, string(mode))
+			delta, err := fixture.GenerateDelta(ctx, base, raw, mode)
+			if err != nil {
+				t.Fatal(err)
+			}
+			deltaPath := filepath.Join(raw, "manifest.json")
+			exportDir := filepath.Join(dir, "gremlin-"+string(mode))
+			export, err := portable.ExportGremlin(ctx, deltaPath, exportDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			expected, err := GremlinDeltaFixtureManifest(ctx, base, deltaPath, 100)
+			if err != nil {
+				t.Fatal(err)
+			}
+			actual, err := GremlinDeltaDocumentsManifest(ctx, exportDir, deltaPath, export, 100)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := CompareOfflineGremlin(expected, actual); err != nil {
+				t.Fatal(err)
+			}
+			if actual.FixtureRoot != delta.RootSHA256 || actual.RecordCount != delta.Plan.VertexTotal+delta.Plan.EdgeTotal {
+				t.Fatal("proof does not cover the standalone delta")
+			}
+			if _, err := GremlinDeltaDocumentsManifest(ctx, exportDir, base, export, 100); err == nil {
+				t.Fatal("accepted a different raw input")
+			}
+		})
+	}
+}
+
 func TestGremlinNumberTransportPreservesPrecision(t *testing.T) {
 	for _, tc := range []struct{ input, want string }{{"1.0000", "1"}, {"120.00", "120"}, {"1.2500", "1.2500"}, {"9007199254740993", "9007199254740993"}, {"9007199254740993.0000", "9007199254740993"}, {"1e-3", "1e-3"}} {
 		if got := normalizeGremlinNumbers(json.Number(tc.input)); got != json.Number(tc.want) {

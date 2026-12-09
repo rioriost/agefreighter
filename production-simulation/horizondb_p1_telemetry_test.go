@@ -38,6 +38,18 @@ var p1WriterMetrics = []string{
 	"WALWriteIops", "WALWriteThroughput", "CommitLatency", "WriteLatency",
 }
 
+type horizonMetricPending string
+
+func (name horizonMetricPending) Error() string {
+	return fmt.Sprintf("no fresh %s sample for this writer", string(name))
+}
+
+type horizonMetricHTTPError int
+
+func (s horizonMetricHTTPError) Error() string {
+	return fmt.Sprintf("HorizonDB metrics unavailable (HTTP %d)", s)
+}
+
 type p1Metric struct {
 	At      time.Time `json:"bucketUtc"`
 	Maximum float64   `json:"maximum"`
@@ -100,7 +112,7 @@ func p1ReadWriterMetrics(r io.Reader, resource string, notBefore, now time.Time)
 	}
 	for _, name := range []string{"CpuUtilization", "StorageUsed"} {
 		if _, ok := current[name]; !ok {
-			return nil, fmt.Errorf("no fresh %s sample for this writer", name)
+			return nil, horizonMetricPending(name)
 		}
 	}
 	return current, nil
@@ -113,13 +125,18 @@ func (a p1Admission) writerResource() string {
 }
 
 func readP1Metrics(ctx context.Context, client *http.Client, identity *azidentity.ManagedIdentityCredential, a p1Admission) (map[string]p1Metric, error) {
+	return readHorizonMetrics(ctx, client, identity, a.writerResource(), a.WriterReadyAt)
+}
+
+func readHorizonMetrics(ctx context.Context, client *http.Client, identity *azidentity.ManagedIdentityCredential,
+	resource string, ready time.Time,
+) (map[string]p1Metric, error) {
 	token, err := identity.GetToken(ctx, policy.TokenRequestOptions{Scopes: []string{"https://management.azure.com/.default"}})
 	if err != nil {
 		return nil, errors.New("worker system identity could not authenticate for HorizonDB metrics")
 	}
 	now := time.Now().UTC()
 	end := now.Truncate(time.Minute)
-	resource := a.writerResource()
 	params := url.Values{
 		"api-version": {"2023-10-01"}, "metricnamespace": {p1MetricsProvider},
 		"metricnames": {strings.Join(p1WriterMetrics, ",")}, "aggregation": {"Maximum"},
@@ -137,10 +154,10 @@ func readP1Metrics(ctx context.Context, client *http.Client, identity *azidentit
 	}
 	defer result.Body.Close()
 	if result.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("HorizonDB metrics unavailable (HTTP %d)", result.StatusCode)
+		return nil, horizonMetricHTTPError(result.StatusCode)
 	}
 	return p1ReadWriterMetrics(io.LimitReader(result.Body, 1<<20), resource,
-		a.WriterReadyAt.Truncate(time.Minute).Add(time.Minute), time.Now().UTC())
+		ready.Truncate(time.Minute).Add(time.Minute), time.Now().UTC())
 }
 
 func retryableP1MetricRead(err error) bool {
@@ -211,6 +228,10 @@ func p1Counters(fields []string, count int) ([]uint64, error) {
 }
 
 func readP1Host(a p1Admission, fixture, output os.FileInfo) (p1HostSample, error) {
+	return readHorizonHost(a.FixtureDir, a.Output, fixture, output, true)
+}
+
+func readHorizonHost(fixturePath, outputPath string, fixture, output os.FileInfo, sameDisk bool) (p1HostSample, error) {
 	var sample p1HostSample
 	swaps, err := os.ReadFile("/proc/swaps")
 	if err != nil || !strings.HasPrefix(string(swaps), "Filename") || strings.Contains(strings.TrimSpace(string(swaps)), "\n") {
@@ -231,16 +252,16 @@ func readP1Host(a p1Admission, fixture, output os.FileInfo) (p1HostSample, error
 		return sample, err
 	}
 	var fixtureDevice, outputDevice string
-	sample.FixtureDiskUsedPercent, fixtureDevice, err = p1DiskUsage(a.FixtureDir, fixture)
+	sample.FixtureDiskUsedPercent, fixtureDevice, err = p1DiskUsage(fixturePath, fixture)
 	if err != nil {
 		return sample, err
 	}
-	sample.OutputDiskUsedPercent, outputDevice, err = p1DiskUsage(a.Output, output)
+	sample.OutputDiskUsedPercent, outputDevice, err = p1DiskUsage(outputPath, output)
 	if err != nil {
 		return sample, err
 	}
-	if fixtureDevice != outputDevice {
-		return sample, errors.New("P1 fixtures and evidence must use the planned durable worker disk")
+	if (fixtureDevice == outputDevice) != sameDisk {
+		return sample, errors.New("fixtures and evidence do not use the planned durable disk layout")
 	}
 	raw, err := os.ReadFile(outputDevice)
 	if err != nil {
@@ -251,6 +272,10 @@ func readP1Host(a p1Admission, fixture, output os.FileInfo) (p1HostSample, error
 }
 
 func checkP1Storage(host p1HostSample, metrics map[string]p1Metric) error {
+	return checkHorizonStorage(host, metrics, p1StorageBudget)
+}
+
+func checkHorizonStorage(host p1HostSample, metrics map[string]p1Metric, storageBudget int64) error {
 	if host.FixtureDiskUsedPercent >= 80 || host.OutputDiskUsedPercent >= 80 {
 		return errors.New("P1 worker storage reached 80%")
 	}
@@ -258,8 +283,8 @@ func checkP1Storage(host p1HostSample, metrics map[string]p1Metric) error {
 	if !ok {
 		return errors.New("HorizonDB storage usage is unavailable")
 	}
-	if storage.Maximum >= p1StorageBudget*4.0/5 {
-		return errors.New("HorizonDB storage reached 80% of the P1 planning allowance")
+	if storage.Maximum >= float64(storageBudget)*4/5 {
+		return errors.New("HorizonDB storage reached 80% of the planning allowance")
 	}
 	return nil
 }
@@ -286,17 +311,27 @@ func watchP1Telemetry(ctx context.Context, cancelPilot context.CancelFunc, ticks
 }
 
 func startP1Telemetry(t *testing.T, ctx context.Context, cancelPilot context.CancelFunc, a p1Admission) func(time.Time) {
+	return startHorizonTelemetry(t, ctx, cancelPilot, a, p1WorkerName, a.writerResource(), "", p1StorageBudget, true, 0)
+}
+
+func startHorizonTelemetry(t *testing.T, ctx context.Context, cancelPilot context.CancelFunc, a p1Admission,
+	worker, resource, metricsClientID string, storageBudget int64, sameDisk bool, admissionWait time.Duration,
+) func(time.Time) {
 	t.Helper()
 	host, err := os.Hostname()
-	if err != nil || host != p1WorkerName {
-		t.Fatal("require the dedicated isolated P1 worker VM")
+	if err != nil || host != worker {
+		t.Fatal("require the dedicated isolated worker VM")
 	}
 	fixture, fixtureErr := os.Stat(a.FixtureDir)
 	output, outputErr := os.Stat(a.Output)
 	if fixtureErr != nil || outputErr != nil || !fixture.IsDir() || !output.IsDir() {
 		t.Fatal("P1 telemetry requires the durable fixture and evidence directories")
 	}
-	identity, err := azidentity.NewManagedIdentityCredential(nil)
+	var options *azidentity.ManagedIdentityCredentialOptions
+	if metricsClientID != "" {
+		options = &azidentity.ManagedIdentityCredentialOptions{ID: azidentity.ClientID(metricsClientID)}
+	}
+	identity, err := azidentity.NewManagedIdentityCredential(options)
 	if err != nil {
 		t.Fatal("P1 telemetry could not initialize the worker system identity")
 	}
@@ -313,12 +348,12 @@ func startP1Telemetry(t *testing.T, ctx context.Context, cancelPilot context.Can
 	encoder := json.NewEncoder(log)
 	latest := make(map[string]time.Time)
 	collect := func() error {
-		host, err := readP1Host(a, fixture, output)
+		host, err := readHorizonHost(a.FixtureDir, a.Output, fixture, output, sameDisk)
 		if err != nil {
 			return err
 		}
 		metrics, retried, err := readP1MetricsWithRetry(monitor, func(probe context.Context) (map[string]p1Metric, error) {
-			return readP1Metrics(probe, client, identity, a)
+			return readHorizonMetrics(probe, client, identity, resource, a.WriterReadyAt)
 		})
 		if err != nil {
 			return err
@@ -333,9 +368,25 @@ func startP1Telemetry(t *testing.T, ctx context.Context, cancelPilot context.Can
 				latest[name] = point.At
 			}
 		}
-		return checkP1Storage(host, metrics)
+		return checkHorizonStorage(host, metrics, storageBudget)
 	}
-	if err := collect(); err != nil {
+	err = collect()
+	readyBy := time.Now().Add(admissionWait)
+	var pending horizonMetricPending
+	for admissionWait > 0 && time.Now().Add(15*time.Second).Before(readyBy) &&
+		(errors.As(err, &pending) || errors.Is(err, horizonMetricHTTPError(http.StatusForbidden))) {
+		if logErr := encoder.Encode(map[string]any{"observedAtUtc": time.Now().UTC(), "admissionPending": err.Error()}); logErr != nil {
+			err = errors.Join(err, logErr)
+			break
+		}
+		select {
+		case <-ctx.Done():
+			err = ctx.Err()
+		case <-time.After(15 * time.Second):
+			err = collect()
+		}
+	}
+	if err != nil {
 		stop()
 		client.CloseIdleConnections()
 		t.Fatal(errors.Join(recordP1TelemetryStop(encoder, err), log.Close()))
