@@ -357,8 +357,7 @@ func writeRows(output, relative, kind, name string, rows [][]string) (FileEntry,
 	return writeGenerated(outputPath(output, relative), relative, kind, name, int64(len(rows)),
 		func(writer *csv.Writer, digest hash.Hash) error {
 			_ = digest
-			writer.WriteAll(rows)
-			return writer.Error()
+			return writer.WriteAll(rows)
 		})
 }
 

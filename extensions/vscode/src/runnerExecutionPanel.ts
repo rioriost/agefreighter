@@ -257,7 +257,7 @@ export async function continueRunnerExecution(context:vscode.ExtensionContext,co
       void vscode.window.showInformationMessage("Report transfer remains retained. Reopen to reconcile without another export or approval.");return;
     }
     r=await store.exclusive(r.id,async()=>{
-      let latest=await store.read(r.id);
+      const latest=await store.read(r.id);
       if(latest.migration?.operation!==m.operation || latest.migration.reportSHA256!==manifest.sha256)throw new Error("Migration report changed during review.");
       const text=await store.readReport(latest.id,manifest),next=verifyMigrationReport(latest,text);await control.persist(next);return next;
     });

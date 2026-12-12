@@ -37,7 +37,7 @@ func csvSourceInventory(ctx context.Context, job config.LoadJob, options Invento
 	if err != nil {
 		return report.Document{}, errors.New("CSV inventory initialization failed")
 	}
-	defer iterator.Close()
+	defer func() { _ = iterator.Close() }()
 	acc := &profileAccumulator{}
 	counts := map[string]int64{}
 	for _, v := range job.Source.CSV.Vertices {

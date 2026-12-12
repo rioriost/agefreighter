@@ -161,7 +161,7 @@ func inventoryResolutionError(err error) error {
 }
 
 func consumeNetworkInventory(ctx context.Context, job config.LoadJob, iterator sourcecontract.Iterator, options InventoryOptions) (report.Document, error) {
-	defer iterator.Close()
+	defer func() { _ = iterator.Close() }()
 	acc := &profileAccumulator{}
 	counts := map[string]int64{}
 	for _, mapping := range profileMappingsForInventory(job) {

@@ -14,6 +14,7 @@ import (
 	"time"
 )
 
+// ResumeBinding binds a continuation operation to its original load job.
 // Each continuation gets a new operation directory, but never a new load job.
 type ResumeBinding struct {
 	PreviousOperation string `json:"previousOperation"`

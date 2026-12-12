@@ -369,6 +369,11 @@
     "compile": "node scripts/build.mjs",
     "watch": "node scripts/build.mjs --watch",
     "typecheck": "tsc --noEmit",
+    "lint": "eslint src --max-warnings 0",
+    "knip": "knip",
+    "depcruise": "depcruise --config .dependency-cruiser.cjs src",
+    "jscpd": "jscpd --config ../../.jscpd.json ../..",
+    "mutate": "stryker run stryker.config.mjs",
     "pretest:unit": "npm run compile",
     "test:unit": "tsx --test src/test/unit/*.test.ts",
     "test:source-contract": "tsx --test src/test/runnerSource.contract.ts",
@@ -376,20 +381,28 @@
     "test:host": "npm run compile && npm run test:host:compile && node out-test/test/runTest.js",
     "test:host:crash": "npm run compile && npm run test:host:compile && node out-test/test/runCrashTest.js",
     "test": "npm run typecheck && npm run test:unit",
-    "check": "npm run test",
+    "check": "npm run typecheck && npm run lint && npm run knip && npm run depcruise && npm run test:unit",
     "vscode:prepublish": "npm run check",
     "package": "vsce package --out dist/agefreighter-2.4.2.vsix"
   },
   "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@stryker-mutator/core": "10.1.1",
     "@types/mocha": "^10.0.10",
     "@types/node": "^24.10.1",
     "@types/vscode": "^1.105.0",
     "@vscode/test-electron": "^3.1.0",
     "@vscode/vsce": "^4.1.1",
+    "dependency-cruiser": "18.9.0",
     "esbuild": "^0.28.2",
+    "eslint": "10.16.0",
+    "fast-check": "4.11.0",
+    "jscpd": "5.4.3",
+    "knip": "6.51.1",
     "mocha": "^12.0.3",
     "tsx": "^4.23.12",
-    "typescript": "^5.9.3"
+    "typescript": "^5.9.3",
+    "typescript-eslint": "8.74.0"
   },
   "dependencies": {
     "@azure/storage-blob": "12.33.0",
@@ -397,6 +410,7 @@
   },
   "overrides": {
     "glob": "^15.0.0",
-    "minimatch": "^11.0.10"
+    "minimatch": "^11.0.10",
+    "qs": "^6.17.1"
   }
 }

@@ -92,9 +92,7 @@ func bindFingerprint(
 		if len(mapping.parameters) > 0 {
 			entry.Parameters = make([]fingerprintParameter, len(mapping.parameters))
 			for parameterIndex, parameter := range mapping.parameters {
-				entry.Parameters[parameterIndex] = fingerprintParameter{
-					Name: parameter.Name, Value: parameter.Value,
-				}
+				entry.Parameters[parameterIndex] = fingerprintParameter(parameter)
 			}
 		}
 		switch mapping.kind {

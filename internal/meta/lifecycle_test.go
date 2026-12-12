@@ -199,7 +199,7 @@ func (database errorDatabase) Exec(
 }
 
 func (database errorDatabase) QueryRow(context.Context, string, ...any) pgx.Row {
-	return lifecycleErrorRow{err: database.err}
+	return lifecycleErrorRow(database)
 }
 
 type lifecycleErrorRow struct {

@@ -537,7 +537,7 @@ func (database execFailDatabase) Exec(
 }
 
 func (database execFailDatabase) QueryRow(context.Context, string, ...any) pgx.Row {
-	return errorRow{err: database.err}
+	return errorRow(database)
 }
 
 func withJob(value Job, change func(*Job)) Job {

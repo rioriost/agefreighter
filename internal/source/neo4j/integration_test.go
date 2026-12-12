@@ -33,7 +33,7 @@ func TestNeo4jIntegration(t *testing.T) {
 	if username != "" {
 		auth = neodriver.BasicAuth(username, password, "")
 	}
-	fixtureDriver, err := neodriver.NewDriverWithContext(uri, auth)
+	fixtureDriver, err := neodriver.NewDriver(uri, auth)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -102,7 +102,8 @@ for (const approved of [false, true]) test(`required storage consent ${approved 
 });
 
 test("status monitoring polls receipts promptly but spaces new status dispatches by two minutes", async () => {
-  let r = catalogFixture().record, refreshes = 0, ticks = 0;
+  const r = catalogFixture().record;
+  let refreshes = 0, ticks = 0;
   r.assessment = { operation: r.id, action: "inventory", phase: "running", bootId: r.id, configurationSHA256: "a".repeat(64) };
   r.guestCommand = { operation: r.id, id: "status", action: "status", phase: "finished", submittedAt: new Date().toISOString() };
   const flow = load("runnerWatch.ts", { "./core/runnerTarget": {}, "./core/runnerLifecycle": {}, "./core/runnerGuest": {}, "./core/boundedWatch": { boundedWatch },

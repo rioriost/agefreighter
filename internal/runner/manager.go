@@ -213,20 +213,7 @@ func (m Manager) Work(ctx context.Context, workflow, operation string) error {
 	}
 	deadline, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	cmd := exec.CommandContext(deadline, m.CLI, args...)
-	cmd.Dir = dir
-	cmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8", "HOME=" + dir}
-	keys := make([]string, 0, len(secrets))
-	for key := range secrets {
-		keys = append(keys, key)
-	}
-	slices.Sort(keys)
-	for _, key := range keys {
-		cmd.Env = append(cmd.Env, key+"="+secrets[key])
-	}
-	stdout, stderr := &boundedOutput{limit: MaxArtifactBytes}, &boundedOutput{limit: 64 << 10}
-	cmd.Stdout = stdout
-	cmd.Stderr = stderr
+	cmd, stdout, stderr := m.newBoundedCommand(deadline, dir, secrets, args)
 	runErr := cmd.Run()
 	exit := 0
 	if runErr != nil {
@@ -275,6 +262,24 @@ func (m Manager) Work(ctx context.Context, workflow, operation string) error {
 		return errors.New("workflow lease changed; operator reconciliation required")
 	}
 	return os.Remove(filepath.Join(root, "active"))
+}
+
+func (m Manager) newBoundedCommand(ctx context.Context, dir string, secrets map[string]string, args []string) (*exec.Cmd, *boundedOutput, *boundedOutput) {
+	cmd := exec.CommandContext(ctx, m.CLI, args...)
+	cmd.Dir = dir
+	cmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8", "HOME=" + dir}
+	keys := make([]string, 0, len(secrets))
+	for key := range secrets {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	for _, key := range keys {
+		cmd.Env = append(cmd.Env, key+"="+secrets[key])
+	}
+	stdout, stderr := &boundedOutput{limit: MaxArtifactBytes}, &boundedOutput{limit: 64 << 10}
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
+	return cmd, stdout, stderr
 }
 
 func validateWorkerReport(action string, configuration, data []byte) error {
