@@ -25,3 +25,5 @@ production-simulation/results/raw/
 __pycache__/
 docs/vscode-ext-screenshots
 skills-signup-update/
+extensions/vscode/.stryker-tmp/
+extensions/vscode/reports/

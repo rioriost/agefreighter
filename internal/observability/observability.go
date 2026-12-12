@@ -19,6 +19,7 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
 	"go.opentelemetry.io/otel/trace"
+	"go.opentelemetry.io/otel/trace/noop"
 
 	"github.com/rioriost/agefreighter/internal/version"
 )
@@ -82,7 +83,7 @@ func New(ctx context.Context, options Options) (*Runtime, error) {
 		serviceName: options.ServiceName,
 		logger:      logger,
 		logEnabled:  logEnabled,
-		tracer:      trace.NewNoopTracerProvider().Tracer(instrumentationName),
+		tracer:      noop.NewTracerProvider().Tracer(instrumentationName),
 	}
 	if !options.TraceEnabled && options.TraceExporter == nil {
 		return runtime, nil

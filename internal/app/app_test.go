@@ -966,7 +966,7 @@ func TestExecuteEmitsSafeOpenTelemetrySpan(t *testing.T) {
 	}
 	attributes := make(map[string]string)
 	for _, item := range spans[0].Attributes {
-		attributes[string(item.Key)] = item.Value.Emit()
+		attributes[string(item.Key)] = item.Value.String()
 	}
 	if attributes["source.type"] != "unsupported" ||
 		attributes["target.type"] != "apache-age" ||

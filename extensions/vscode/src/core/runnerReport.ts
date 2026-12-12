@@ -68,7 +68,7 @@ export async function retainRejectedReportExport(control: RunnerControl, record:
   await verifyReportStorage(control, record, transfer.blob);
   await requireRunnerPower(control, record, "PowerState/deallocated");
   if ((await control.request(record.input.subscriptionId, `${command.id}?api-version=2024-07-01&$expand=instanceView`)).status !== 404) throw new Error("Retained export command is present or uncertain; reconcile it without replay.");
-  let missing = false;
+  let missing: boolean;
   try {
     const response = await fetcher(readCapability, { method: "HEAD", redirect: "error", signal: AbortSignal.timeout(30000) });
     missing = response.status === 404 && response.headers.get("x-ms-error-code") === "BlobNotFound";

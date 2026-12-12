@@ -61,7 +61,7 @@ function parseInput(bytes:Buffer):Record<string,unknown>{
     // Reject duplicate keys before retaining original raw bytes: JSON.parse
     // otherwise hides earlier values, including an earlier credential field.
     const stack:(Set<string>|null)[]=[];
-    const tokens=text.match(/"(?:\\.|[^"\\])*"|[{}\[\]:,]|[^{}\[\]:,\s]+/g)??[];
+    const tokens=text.match(/"(?:\\.|[^"\\])*"|[{}[\]:,]|[^{}[\]:,\s]+/g)??[];
     for(let i=0;i<tokens.length;i++){
       const token=tokens[i]!;
       if(token==="{")stack.push(new Set());else if(token==="[")stack.push(null);

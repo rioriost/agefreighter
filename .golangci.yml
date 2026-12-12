@@ -1,0 +1,89 @@
+version: "2"
+
+run:
+  timeout: 5m
+  tests: true
+
+linters:
+  default: none
+  enable:
+    - depguard
+    - dupl
+    - errcheck
+    - govet
+    - ineffassign
+    - staticcheck
+    - unused
+  settings:
+    dupl:
+      threshold: 150
+    errcheck:
+      exclude-functions:
+        - fmt.Fprint
+        - fmt.Fprintf
+        - fmt.Fprintln
+        - (io.Closer).Close
+        - (*os.File).Close
+        - os.Remove
+        - os.RemoveAll
+        - (github.com/jackc/pgx/v5.Tx).Rollback
+        - (*github.com/jackc/pgx/v5.Conn).Close
+        - (github.com/jackc/pgx/v5.BatchResults).Close
+        - (github.com/rioriost/agefreighter/internal/source/contract.Iterator).Close
+        - golang.org/x/sys/unix.Close
+        - golang.org/x/sys/unix.Flock
+    staticcheck:
+      checks:
+        - all
+        - -ST1000
+        - -ST1005
+        - -QF1001
+    depguard:
+      rules:
+        no-qualification-in-prod:
+          files:
+            - "!$test"
+            - "!**/production-simulation/**"
+          deny:
+            - pkg: "github.com/rioriost/agefreighter/production-simulation"
+              desc: "production packages must not depend on qualification harnesses"
+        source-independent-of-age:
+          files:
+            - "**/internal/source/**"
+          deny:
+            - pkg: "github.com/rioriost/agefreighter/internal/age"
+              desc: "source connectors must remain independent of the Apache AGE target adapter"
+        pggraph-independent-of-age:
+          files:
+            - "**/internal/pggraph/**"
+          deny:
+            - pkg: "github.com/rioriost/agefreighter/internal/age"
+              desc: "SQL/PGQ target adapter must remain independent of the Apache AGE target adapter"
+        tools-isolated-from-runtime:
+          files:
+            - "!**/cmd/agefreighter-tools/**"
+            - "!**/internal/tools/**"
+            - "!**/internal/architecture/**"
+          deny:
+            - pkg: "github.com/rioriost/agefreighter/internal/tools"
+              desc: "runtime and primary CLI packages must not depend on offline conversion tools"
+  exclusions:
+    rules:
+      - path: _test\.go
+        linters:
+          - errcheck
+      - path: _test\.go
+        linters:
+          - staticcheck
+        text: "SA1012:"
+      - path: internal/source/neo4j/value_test\.go
+        linters:
+          - staticcheck
+        text: "SA1019:"
+      - path: ^production-simulation/
+        linters:
+          - dupl
+          - errcheck
+          - ineffassign
+          - staticcheck
+          - unused

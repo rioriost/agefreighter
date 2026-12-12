@@ -498,7 +498,8 @@ func TestIteratorResumeFingerprintMismatch(t *testing.T) {
 	}
 }
 
-func TestIteratorResumeMappingKindMismatch(t *testing.T) {
+func assertResumeStateRejected(t *testing.T, modify func(*resumeState), wantSubstring string) {
+	t.Helper()
 	source := baseVertexSource()
 	client := newFakeClient()
 	client.script("people", "SELECT * FROM c", fakePage{items: [][]byte{jsonItem(`{"id":"p1"}`)}})
@@ -511,35 +512,27 @@ func TestIteratorResumeMappingKindMismatch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("bindFingerprint: %v", err)
 	}
-	token := formatResumeToken(resumeState{fingerprint: fingerprint, mappingIndex: 0, mappingKind: edgeMapping})
+	state := resumeState{fingerprint: fingerprint, mappingIndex: 0, mappingKind: vertexMapping}
+	modify(&state)
+	token := formatResumeToken(state)
 	_, err = NewIterator(context.Background(), IteratorOptions{
 		Namespace: "ns", Source: source, Client: client, AfterToken: token,
 	})
-	if err == nil || !strings.Contains(err.Error(), "kind") {
-		t.Fatalf("expected a mapping kind mismatch error, got %v", err)
+	if err == nil || !strings.Contains(err.Error(), wantSubstring) {
+		t.Fatalf("expected error containing %q, got %v", wantSubstring, err)
 	}
 }
 
-func TestIteratorResumeMappingIndexOutOfRange(t *testing.T) {
-	source := baseVertexSource()
-	client := newFakeClient()
-	client.script("people", "SELECT * FROM c", fakePage{items: [][]byte{jsonItem(`{"id":"p1"}`)}})
+func TestIteratorResumeMappingKindMismatch(t *testing.T) {
+	assertResumeStateRejected(t, func(state *resumeState) {
+		state.mappingKind = edgeMapping
+	}, "kind")
+}
 
-	mappings, err := buildMappings(context.Background(), "ns", source, 1024)
-	if err != nil {
-		t.Fatalf("buildMappings: %v", err)
-	}
-	fingerprint, err := bindFingerprint(source.Endpoint, source.Database, "ns", int32(source.PageSize), mappings)
-	if err != nil {
-		t.Fatalf("bindFingerprint: %v", err)
-	}
-	token := formatResumeToken(resumeState{fingerprint: fingerprint, mappingIndex: 5, mappingKind: vertexMapping})
-	_, err = NewIterator(context.Background(), IteratorOptions{
-		Namespace: "ns", Source: source, Client: client, AfterToken: token,
-	})
-	if err == nil || !strings.Contains(err.Error(), "range") {
-		t.Fatalf("expected a mapping index range error, got %v", err)
-	}
+func TestIteratorResumeMappingIndexOutOfRange(t *testing.T) {
+	assertResumeStateRejected(t, func(state *resumeState) {
+		state.mappingIndex = 5
+	}, "range")
 }
 
 func TestIteratorResumeSkipExceedsPage(t *testing.T) {

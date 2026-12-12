@@ -1,0 +1,20 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "entry": [
+    "src/extension.ts",
+    "src/guidedMigration.ts",
+    "src/guided/storage.ts",
+    "src/core/*.ts",
+    "src/guided/*.ts",
+    "src/test/**/*.ts",
+    "scripts/*.mjs"
+  ],
+  "project": [
+    "src/**/*.ts",
+    "scripts/**/*.mjs"
+  ],
+  "ignoreDependencies": [
+    "@azure/core-auth",
+    "@stryker-mutator/command-runner"
+  ]
+}

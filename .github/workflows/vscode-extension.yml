@@ -4,11 +4,15 @@ on:
   pull_request:
     paths:
       - "extensions/vscode/**"
+      - "internal/architecture/**"
       - "internal/cli/config_commands.go"
       - "internal/cli/root_test.go"
       - "internal/config/**"
+      - "internal/report/**"
       - "internal/runner/**"
       - "internal/tools/runner_command.go"
+      - "formal/tla/**"
+      - "quality/**"
       - "go.mod"
       - "go.sum"
       - "docs/reference/vscode-extension*.md"
@@ -20,11 +24,15 @@ on:
       - "codex/2.4.0-guided-migration"
     paths:
       - "extensions/vscode/**"
+      - "internal/architecture/**"
       - "internal/cli/config_commands.go"
       - "internal/cli/root_test.go"
       - "internal/config/**"
+      - "internal/report/**"
       - "internal/runner/**"
       - "internal/tools/runner_command.go"
+      - "formal/tla/**"
+      - "quality/**"
       - "go.mod"
       - "go.sum"
       - "docs/reference/vscode-extension*.md"
@@ -80,7 +88,7 @@ jobs:
       - name: Build real CLI for configuration contract tests
         run: go build -o "$RUNNER_TEMP/agefreighter-source-contract" ./cmd/agefreighter
       - name: Test Linux guest protocol and immutable report transfer
-        run: go test -race ./internal/runner ./internal/tools
+        run: go test -race ./internal/runner ./internal/tools ./internal/architecture
       - name: Validate all GUI source formats with the Go engine
         working-directory: extensions/vscode
         env:

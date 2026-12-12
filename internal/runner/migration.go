@@ -6,10 +6,8 @@ import (
 	"errors"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 	"time"
 
@@ -119,20 +117,7 @@ func (m Manager) workMigration(ctx context.Context, root, dir string, state Stat
 			{"load", loadArgs},
 			{"verify", []string{"verify", state.JobID, "--target", path, "--counts", "--require-complete", "--format", "json"}},
 		} {
-			cmd := exec.CommandContext(ctx, m.CLI, step.args...)
-			cmd.Dir = dir
-			cmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8", "HOME=" + dir}
-			keys := make([]string, 0, len(secrets))
-			for key := range secrets {
-				keys = append(keys, key)
-			}
-			slices.Sort(keys)
-			for _, key := range keys {
-				cmd.Env = append(cmd.Env, key+"="+secrets[key])
-			}
-			out, log := &boundedOutput{limit: MaxArtifactBytes}, &boundedOutput{limit: 64 << 10}
-			cmd.Stdout = out
-			cmd.Stderr = log
+			cmd, out, log := m.newBoundedCommand(ctx, dir, secrets, step.args)
 			runErr = cmd.Run()
 			if err := writeNew(filepath.Join(dir, step.name+".stderr.log"), log.Bytes()); err != nil {
 				return err

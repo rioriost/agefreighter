@@ -534,7 +534,7 @@ func (iterator *Iterator) Close() error {
 	iterator.closeOnce.Do(func() {
 		if err := iterator.options.Client.Close(); err != nil {
 			iterator.closeErr = errors.Join(
-				iterator.closeErr, safeError(nil, "close Neo4j client", err),
+				iterator.closeErr, safeError(context.Background(), "close Neo4j client", err),
 			)
 		}
 	})
