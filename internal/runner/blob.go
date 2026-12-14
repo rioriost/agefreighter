@@ -12,8 +12,8 @@ import (
 	"time"
 )
 
-// Only one immutable report blob is addressable. A SAS is a transient secret,
-// never retained in state or included in an error or acknowledgement.
+// ReportExport describes the single immutable report blob addressable by an export.
+// A SAS is a transient secret, never retained in state or included in an error or acknowledgement.
 type ReportExport struct {
 	URL    string `json:"url"`
 	SHA256 string `json:"sha256"`

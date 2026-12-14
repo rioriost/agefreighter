@@ -27,7 +27,7 @@ async function fixture(t:TestContext,change:(r:RunnerRecord)=>void=()=>{}){
   t.after(async()=>{
     // Only synthetic directories created by this test. Production preparation
     // deliberately retains partial evidence and has no cleanup operation.
-    try{await chmod(join(caseRoot,"originals"),0o700);}catch{}
+    try{await chmod(join(caseRoot,"originals"),0o700);}catch{ /* ignore missing directory during cleanup */ }
     await rm(inputs,{recursive:true,force:true});await rm(caseRoot,{recursive:true,force:true});
   });
   const r=record();change(r);const q=r.p1Qualification!;

@@ -71,7 +71,7 @@ func NewSDKClient(
 	if username != "" {
 		auth = neodriver.BasicAuth(username, password, "")
 	}
-	driver, err := neodriver.NewDriverWithContext(uri, auth)
+	driver, err := neodriver.NewDriver(uri, auth)
 	if err != nil {
 		return nil, safeError(ctx, "create Neo4j driver", err)
 	}
@@ -178,7 +178,7 @@ func (client *SDKClient) Close() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := client.closeDriver(ctx); err != nil {
-		closeErr = errors.Join(closeErr, safeError(nil, "close Neo4j driver", err))
+		closeErr = errors.Join(closeErr, safeError(ctx, "close Neo4j driver", err))
 	}
 	client.mu.Lock()
 	client.closeErr = closeErr

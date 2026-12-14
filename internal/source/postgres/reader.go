@@ -215,7 +215,7 @@ func (reader *copyReader) Close() error {
 		reader.cancel()
 		_ = reader.pipe.Close()
 		if !reader.completed {
-			<-reader.done
+			<-reader.done //nolint:errcheck
 			reader.completed = true
 		}
 		reader.err = reader.snapshot.Close()

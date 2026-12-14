@@ -56,7 +56,7 @@ func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { retu
 
 func retainedExport(t *testing.T) (Manager, Request, []byte) {
 	t.Helper()
-	m, request, _ := testManager(t)
+	m, _, _ := testManager(t)
 	// Transport tests use a retained report, not a fabricated source qualification.
 	_, dir, _ := m.paths(workflowID, operationID)
 	if err := os.Mkdir(dir, 0700); err != nil {
@@ -71,7 +71,7 @@ func retainedExport(t *testing.T) (Manager, Request, []byte) {
 	if err := writeNewJSON(filepath.Join(dir, "state.json"), state); err != nil {
 		t.Fatal(err)
 	}
-	request = Request{Version: 1, Workflow: workflowID, Operation: operationID, Action: "export-report", Export: &ReportExport{URL: exportCapability("c", time.Now()), SHA256: sum(data), Bytes: int64(len(data))}}
+	request := Request{Version: 1, Workflow: workflowID, Operation: operationID, Action: "export-report", Export: &ReportExport{URL: exportCapability("c", time.Now()), SHA256: sum(data), Bytes: int64(len(data))}}
 	return m, request, data
 }
 

@@ -238,10 +238,6 @@ func validateDocumentFormat(
 	return nil
 }
 
-func compileProperties(properties map[string]string) ([]compiledProperty, error) {
-	return compileTypedProperties(properties, nil)
-}
-
 func compileDocumentProperties(format config.CosmosDocumentFormat, partition string, maximum int, properties, types map[string]string) ([]compiledProperty, error) {
 	if format == config.CosmosDocumentGremlin {
 		return nil, config.ValidateCosmosGremlinPropertyTypes(partition, maximum, types)

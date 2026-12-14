@@ -12,3 +12,9 @@ dist/*.vsix
 dist/*.json
 dist/*.txt
 dist/*.map
+eslint.config.mjs
+knip.json
+.dependency-cruiser.cjs
+stryker.config.mjs
+.stryker-tmp/**
+reports/**

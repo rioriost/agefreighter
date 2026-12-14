@@ -147,8 +147,6 @@ type profileRun struct {
 	propertiesTruncated bool
 	deterministic       bool
 	connectorMode       string
-	inputBytes          int64
-	inputBytesKnown     bool
 	sourceTimestamp     time.Time
 	timestampKnown      bool
 	budget              *sourcecontract.ProfileBudget

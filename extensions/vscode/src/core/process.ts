@@ -41,7 +41,6 @@ export async function runText(
 
   return await new Promise<ProcessResult>((resolve, reject) => {
     let settled = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
     let stdoutBytes = 0;
     let stderrBytes = 0;
     const stdout: Buffer[] = [];
@@ -59,9 +58,7 @@ export async function runText(
         return;
       }
       settled = true;
-      if (timer) {
-        clearTimeout(timer);
-      }
+      clearTimeout(timer);
       options.signal?.removeEventListener("abort", abort);
       if (error) {
         reject(error);
@@ -74,6 +71,10 @@ export async function runText(
       child.kill("SIGTERM");
       finish(error);
     };
+
+    const timer = setTimeout(() => terminate(new CLIError(
+      `AGEFreighter command timed out after ${options.timeoutMs} ms.`
+    )), options.timeoutMs);
 
     const append = (chunks: Buffer[], chunk: Buffer, isStdout: boolean): void => {
       const next = (isStdout ? stdoutBytes : stderrBytes) + chunk.byteLength;
@@ -115,9 +116,6 @@ export async function runText(
       return;
     }
     options.signal?.addEventListener("abort", abort, { once: true });
-    timer = setTimeout(() => terminate(new CLIError(
-      `AGEFreighter command timed out after ${options.timeoutMs} ms.`
-    )), options.timeoutMs);
   });
 }
 

@@ -1,0 +1,276 @@
+{
+  "spec": "formal/tla/Runner.tla",
+  "config": "formal/tla/Runner.cfg",
+  "actions": [
+    {
+      "tlaAction": "ProvisionRunner",
+      "description": "Transition runner to provisioned state with initial Linux bootId",
+      "goImpl": {
+        "file": "internal/runner/readiness.go",
+        "symbol": "Ready"
+      },
+      "tsImpl": {
+        "file": "extensions/vscode/src/core/runnerLifecycle.ts",
+        "symbol": "refreshRunner"
+      },
+      "test": {
+        "file": "internal/runner/readiness_boundary_test.go",
+        "symbol": "TestReadinessFailsClosedAtEveryEvidenceBoundary"
+      }
+    },
+    {
+      "tlaAction": "RebootRunner",
+      "description": "Simulate Linux guest reboot advancing bootId and interrupting active operations",
+      "goImpl": {
+        "file": "internal/runner/manager.go",
+        "symbol": "Status"
+      },
+      "tsImpl": {
+        "file": "extensions/vscode/src/core/runnerResume.ts",
+        "symbol": "recoveryReadiness"
+      },
+      "test": {
+        "file": "extensions/vscode/src/test/unit/runnerResume.test.ts",
+        "symbol": "resumeAdmission"
+      }
+    },
+    {
+      "tlaAction": "DispatchAssess",
+      "description": "Dispatch source assessment operation when runner is idle and no lease is held",
+      "goImpl": {
+        "file": "internal/runner/manager.go",
+        "symbol": "Submit"
+      },
+      "tsImpl": {
+        "file": "extensions/vscode/src/core/runnerAssessment.ts",
+        "symbol": "ensureAssessmentReadiness"
+      },
+      "test": {
+        "file": "extensions/vscode/src/test/unit/runnerAssessment.test.ts",
+        "symbol": "ensureAssessmentReadiness"
+      }
+    },
+    {
+      "tlaAction": "DispatchMigrate",
+      "description": "Dispatch migration operation when runner is idle and no lease is held",
+      "goImpl": {
+        "file": "internal/runner/manager.go",
+        "symbol": "Submit"
+      },
+      "tsImpl": {
+        "file": "extensions/vscode/src/core/runnerExecution.ts",
+        "symbol": "startMigration"
+      },
+      "test": {
+        "file": "internal/runner/migration_test.go",
+        "symbol": "TestMigrationSubmissionSealsJobIDAndNeverReplays"
+      }
+    },
+    {
+      "tlaAction": "StartWorkerAcquireLease",
+      "description": "Acquire exclusive runner lease and start worker on matching bootId",
+      "goImpl": {
+        "file": "internal/runner/manager.go",
+        "symbol": "Work"
+      },
+      "tsImpl": {
+        "file": "extensions/vscode/src/core/runnerExecution.ts",
+        "symbol": "refreshMigration"
+      },
+      "test": {
+        "file": "internal/runner/manager_boundary_test.go",
+        "symbol": "TestDurableJSONFailureNeverReplacesPriorEvidence"
+      }
+    },
+    {
+      "tlaAction": "RejectStaleBootSubmittedOp",
+      "description": "Fail-closed rejection when submitted operation bootId does not match current bootId",
+      "goImpl": {
+        "file": "internal/runner/manager.go",
+        "symbol": "Submit"
+      },
+      "tsImpl": {
+        "file": "extensions/vscode/src/core/runnerGuest.ts",
+        "symbol": "guestDispatchScript"
+      },
+      "test": {
+        "file": "internal/runner/manager_test.go",
+        "symbol": "TestProtectedSourceCAIsValidatedStagedAndRemoved"
+      }
+    },
+    {
+      "tlaAction": "CompleteWorkerWithSealedReport",
+      "description": "Transition running worker to finished only when a sealed SHA-256 report exists",
+      "goImpl": {
+        "file": "internal/runner/manager.go",
+        "symbol": "Work"
+      },
+      "tsImpl": {
+        "file": "extensions/vscode/src/core/runnerExecution.ts",
+        "symbol": "verifyMigrationReport"
+      },
+      "test": {
+        "file": "extensions/vscode/src/test/unit/runnerExecution.test.ts",
+        "symbol": "refreshMigration"
+      }
+    },
+    {
+      "tlaAction": "FailWorkerReleaseLease",
+      "description": "Transition running worker to failed and release exclusive lease",
+      "goImpl": {
+        "file": "internal/runner/manager.go",
+        "symbol": "Work"
+      },
+      "tsImpl": {
+        "file": "extensions/vscode/src/core/runnerExecution.ts",
+        "symbol": "refreshMigration"
+      },
+      "test": {
+        "file": "internal/runner/migration_boundary_test.go",
+        "symbol": "TestMigrationEvidenceFailuresNeverReplayOrOverwriteRetainedFiles"
+      }
+    },
+    {
+      "tlaAction": "InspectResumeVerify",
+      "description": "Verify read-only checkpoint and target identity before allowing resume",
+      "goImpl": {
+        "file": "internal/runner/resume_inspection.go",
+        "symbol": "InspectResume"
+      },
+      "tsImpl": {
+        "file": "extensions/vscode/src/core/runnerResume.ts",
+        "symbol": "validateResumeInspection"
+      },
+      "test": {
+        "file": "internal/runner/resume_inspection_test.go",
+        "symbol": "TestResumeInspectionProtocolIsTargetReadOnly"
+      }
+    },
+    {
+      "tlaAction": "DispatchResume",
+      "description": "Explicitly resume failed migration on current bootId after verified inspection",
+      "goImpl": {
+        "file": "internal/runner/resume.go",
+        "symbol": "SubmitResume"
+      },
+      "tsImpl": {
+        "file": "extensions/vscode/src/core/runnerResume.ts",
+        "symbol": "resumeMigration"
+      },
+      "test": {
+        "file": "internal/runner/resume_test.go",
+        "symbol": "TestExplicitResumePreservesJobConfigurationAndEvidence"
+      }
+    },
+    {
+      "tlaAction": "VerifyReceipts",
+      "description": "Seal and verify readiness receipts and report archives when no operation is active",
+      "goImpl": {
+        "file": "internal/runner/blob.go",
+        "symbol": "ExportReport"
+      },
+      "tsImpl": {
+        "file": "extensions/vscode/src/core/runnerReceipts.ts",
+        "symbol": "sealReadinessReceipt"
+      },
+      "test": {
+        "file": "extensions/vscode/src/test/unit/runnerReceipts.test.ts",
+        "symbol": "retainReadinessReceipt"
+      }
+    },
+    {
+      "tlaAction": "DeleteStorageAfterReceipts",
+      "description": "Delete transfer storage only after receipts are verified and no operation is active",
+      "tsImpl": {
+        "file": "extensions/vscode/src/core/runnerStorageLifecycle.ts",
+        "symbol": "submitStorage"
+      },
+      "test": {
+        "file": "extensions/vscode/src/test/unit/runnerStorage.test.ts",
+        "symbol": "storageDraft"
+      }
+    },
+    {
+      "tlaAction": "TerminateRunnerAfterReceipts",
+      "description": "Terminate runner only when no operation is active, lease is clear, and receipts are verified",
+      "tsImpl": {
+        "file": "extensions/vscode/src/core/runnerReceiptRemoval.ts",
+        "symbol": "RemovalPlan"
+      },
+      "test": {
+        "file": "extensions/vscode/src/test/unit/runnerReceiptRemoval.test.ts",
+        "symbol": "runnerReceiptRemoval"
+      }
+    }
+  ],
+  "invariants": [
+    {
+      "tlaInvariant": "TypeOK",
+      "description": "All runner state variables remain within their bounded domain",
+      "goImpl": {
+        "file": "internal/runner/protocol.go",
+        "symbol": "Request"
+      },
+      "tsImpl": {
+        "file": "extensions/vscode/src/core/runnerGuest.ts",
+        "symbol": "GuestRequest"
+      }
+    },
+    {
+      "tlaInvariant": "SingleActiveLease",
+      "description": "At most one operation is running at any time and its id matches leaseHolder",
+      "goImpl": {
+        "file": "internal/runner/manager.go",
+        "symbol": "Submit"
+      },
+      "tsImpl": {
+        "file": "extensions/vscode/src/core/runnerExecution.ts",
+        "symbol": "startMigration"
+      }
+    },
+    {
+      "tlaInvariant": "BootBindingPreserved",
+      "description": "Every submitted or running operation is bound to a valid Linux bootId",
+      "goImpl": {
+        "file": "internal/runner/manager.go",
+        "symbol": "Status"
+      },
+      "tsImpl": {
+        "file": "extensions/vscode/src/core/runnerExecution.ts",
+        "symbol": "refreshMigration"
+      }
+    },
+    {
+      "tlaInvariant": "ResumeRequiresVerifiedInspection",
+      "description": "Resumed migration requires verified resume inspection and prior failed migrate operation",
+      "goImpl": {
+        "file": "internal/runner/resume.go",
+        "symbol": "validResumeBinding"
+      },
+      "tsImpl": {
+        "file": "extensions/vscode/src/core/runnerResume.ts",
+        "symbol": "resumeAdmission"
+      }
+    },
+    {
+      "tlaInvariant": "ReceiptVerifiedBeforeTeardown",
+      "description": "Storage deletion and runner termination require verified receipts and no active lease",
+      "tsImpl": {
+        "file": "extensions/vscode/src/core/runnerReceiptRemoval.ts",
+        "symbol": "RemovalPlan"
+      }
+    },
+    {
+      "tlaInvariant": "TerminalEvidenceImmutable",
+      "description": "Sealed report evidence only exists on finished operations and is never mutated",
+      "goImpl": {
+        "file": "internal/runner/manager.go",
+        "symbol": "Work"
+      },
+      "tsImpl": {
+        "file": "extensions/vscode/src/core/runnerExecution.ts",
+        "symbol": "verifyMigrationReport"
+      }
+    }
+  ]
+}

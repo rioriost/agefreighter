@@ -62,11 +62,7 @@ func formatResumeToken(state resumeState) string {
 		Consumed:        state.consumed,
 		Rejected:        state.rejected,
 	}
-	encoded, err := json.Marshal(payload)
-	if err != nil {
-		// payload only contains builtin types, so this can never fail.
-		panic("cosmos: resume token payload encoding failed: " + err.Error())
-	}
+	encoded, _ := json.Marshal(payload)
 	return resumeTokenPrefix + base64.RawURLEncoding.EncodeToString(encoded)
 }
 

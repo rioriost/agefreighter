@@ -1,0 +1,24 @@
+{
+  "threshold": 2,
+  "minLines": 10,
+  "minTokens": 80,
+  "reporters": ["console"],
+  "format": ["go", "typescript", "javascript", "python", "bash"],
+  "path": [
+    "cmd",
+    "internal",
+    "pkg",
+    "extensions/vscode/src",
+    "scripts"
+  ],
+  "ignore": [
+    "**/node_modules/**",
+    "**/dist/**",
+    "**/out-test/**",
+    "**/.stryker-tmp/**",
+    "**/reports/**",
+    "**/*_test.go",
+    "**/*.test.ts",
+    "extensions/vscode/src/test/**"
+  ]
+}

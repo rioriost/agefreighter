@@ -3,6 +3,8 @@ SHELL := /bin/sh
 GO ?= go
 GOVULNCHECK ?= $(shell $(GO) env GOPATH)/bin/govulncheck
 ACTIONLINT ?= $(shell $(GO) env GOPATH)/bin/actionlint
+GOLANGCI_LINT ?= $(shell $(GO) env GOPATH)/bin/golangci-lint
+TLA2TOOLS_JAR ?= /tmp/tla2tools.jar
 COVERAGE_DIR ?= .coverage
 COVERAGE_THRESHOLD ?= 90.0
 BENCHTIME ?= 5x
@@ -21,10 +23,10 @@ LDFLAGS := -X github.com/rioriost/agefreighter/internal/version.Version=$(VERSIO
 	-X github.com/rioriost/agefreighter/internal/version.BuildDate=$(BUILD_DATE)
 
 .PHONY: bench-csv bench-csv-scale bench-pggraph bench-release build check check-full coverage dev-down dev-pull \
-	dev-reset dev-smoke dev-status dev-up fmt fuzz-smoke install-tools release-check test \
+	dev-reset dev-smoke dev-status dev-up fmt fuzz-smoke install-tools jscpd lint release-check test \
 	test-compatibility test-connectors-cosmos test-connectors-cosmos-pggraph \
 	test-connectors-local test-diagnostics-race test-pggraph test-pggraph-apple \
-	test-race test-recovery test-release-integration tidy vet vscode-check vscode-package \
+	test-race test-recovery test-release-integration tidy tla-check vet vscode-check vscode-package \
 	vscode-test-host vuln workflow-lint
 
 build:
@@ -68,6 +70,24 @@ fmt:
 
 vet:
 	$(GO) vet ./...
+
+lint:
+	@command -v $(GOLANGCI_LINT) >/dev/null 2>&1 || { \
+		printf 'golangci-lint is required; run make install-tools\n' >&2; \
+		exit 1; \
+	}
+	$(GOLANGCI_LINT) run ./...
+
+jscpd:
+	npm --prefix extensions/vscode run jscpd
+
+tla-check:
+	@test -f "$(TLA2TOOLS_JAR)" || { \
+		printf 'tla2tools.jar is required at %s\n' "$(TLA2TOOLS_JAR)" >&2; \
+		exit 1; \
+	}
+	java -XX:+UseParallelGC -cp "$(TLA2TOOLS_JAR)" tlc2.TLC -deadlock -noGenerateSpecTE -workers 2 -config formal/tla/Runner.cfg formal/tla/Runner.tla
+	rm -rf states
 
 vuln:
 	@command -v $(GOVULNCHECK) >/dev/null 2>&1 || { \
@@ -213,7 +233,7 @@ workflow-lint:
 	}
 	$(ACTIONLINT) -config-file .github/actionlint.yaml
 
-check: fmt vet vuln workflow-lint test test-race fuzz-smoke release-check
+check: fmt vet lint vuln workflow-lint test test-race fuzz-smoke release-check
 
 check-full: check coverage
 
@@ -241,3 +261,4 @@ tidy:
 install-tools:
 	$(GO) install golang.org/x/vuln/cmd/govulncheck@v1.7.0
 	$(GO) install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+	$(GO) install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0

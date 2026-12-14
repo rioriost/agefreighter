@@ -17,6 +17,7 @@ func ValidateCosmosPropertyTypes(properties, types map[string]string) error {
 	return validateMappedPropertyTypes(properties, types, "Cosmos")
 }
 
+// ValidateCosmosGremlinPropertyTypes validates Gremlin property type declarations.
 // Gremlin properties are discovered, not explicitly projected. Declarations
 // apply only when a user property exists; they never synthesize missing values.
 func ValidateCosmosGremlinPropertyTypes(partition string, maximum int, types map[string]string) error {

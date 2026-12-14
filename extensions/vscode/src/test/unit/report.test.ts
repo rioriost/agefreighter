@@ -12,6 +12,9 @@ test("escapes every HTML-significant character", () => {
 test("report webview disables scripts and escapes evidence", () => {
   const html = reportHTML("unsafe <title>", { value: "</pre><script>alert(1)</script>" });
   assert.match(html, /default-src 'none'/);
+  const cspMatch = html.match(/style-src 'nonce-([A-Za-z0-9+/=]{24})'/);
+  assert.ok(cspMatch, "expected base64 CSP nonce");
+  assert.equal(html.includes(`<style nonce="${cspMatch[1]}">`), true);
   assert.doesNotMatch(html, /<script>/);
   assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
   assert.match(html, /unsafe &lt;title&gt;/);
