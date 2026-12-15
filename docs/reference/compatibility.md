@@ -41,8 +41,8 @@ patch using the following official Community image indexes.
 | 17.x | 1.7.x | `apache/age@sha256:92a5d223965bc2e436f9eee436e0bd2c0d81f3b59124b3d197ec94706f3450a8` | PostgreSQL 17.11, AGE 1.7.0 |
 | 18.x | 1.7.x | `apache/age@sha256:e7de1717e487dac7c1be93a1cd5360a2cf07ff4170342c2af2ac4713c21baf00` | PostgreSQL 18.1, AGE 1.7.0 |
 | 18.x | 1.8.x | `apache/age@sha256:c7255d32a10de6b5d84daa12346aa545e062b223fa3e574fe96a5c428f249894` | PostgreSQL 18.6, AGE 1.8.0 |
-| 17.x | 1.8.x | Azure HorizonDB managed service; admitted starting in 2.4.2 | PostgreSQL 17.11, AGE 1.8.0; twelve-route tiny qualification below |
-| 18.x | 1.8.x | Azure HorizonDB managed service | PostgreSQL 18.6, AGE 1.8.0; twelve-route tiny qualification below |
+| 17.x | 1.8.x | Azure HorizonDB managed service; admitted starting in 2.4.2 | PostgreSQL 17.11, AGE 1.8.0; tiny, P0-P2, and Neo4j-scoped P3 qualification below |
+| 18.x | 1.8.x | Azure HorizonDB managed service | PostgreSQL 18.6, AGE 1.8.0; tiny, P0-P2, and Neo4j-scoped P3 qualification below |
 
 Azure HorizonDB became generally available in November 2026. Its
 [extension matrix](https://learn.microsoft.com/azure/horizondb/extensions/concepts-extensions-by-engine)
@@ -71,8 +71,14 @@ issues are retained separately; they are not counted as passes. See the
 [machine-readable qualification evidence](../../production-simulation/docs/horizondb-tiny-20261118.json)
 and the
 [HorizonDB qualification plan](../../production-simulation/docs/horizondb-parallel-plan.md).
-This qualifies only tiny and the smaller listed regressions, not P0-P3 capacity,
-throughput, HA or Private Link. The live Private Link creation failed with a
+Subsequent runs recorded in
+[`production-simulation/results/horizondb/`](../../production-simulation/results/horizondb/README.md)
+completed P0 (`60/60` cases, 458K records), P1 (`60/60` cases, 5.6M records
+with timed Entra credential renewal), P2 (`62/62` cases, 56M records including
+`14/14` fault-injection recovery cases), and Neo4j-scoped P3 (`4/4` 560M-record
+lanes from Neo4j 4.4.48 and 5.26.30 with `8/8` chained recovery faults).
+Non-Neo4j P3 sources, HA, and Private Link remain outside this qualification
+scope. The live Private Link creation failed with a
 provider API-version mismatch; HorizonDB used a dedicated single-NAT-IPv4
 firewall during qualification, then public access was disabled again. Cosmos
 remained private. Pool stop/restart APIs returned `PowerOperationNotEnabled`;

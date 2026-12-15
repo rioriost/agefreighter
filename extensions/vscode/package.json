@@ -2,7 +2,7 @@
   "name": "agefreighter",
   "displayName": "AGEFreighter",
   "description": "Plan, run, recover, and review validated graph migrations with the AGEFreighter CLI.",
-  "version": "2.4.2",
+  "version": "2.4.3",
   "publisher": "rioriost",
   "license": "MIT",
   "icon": "images/icon.png",
@@ -383,7 +383,7 @@
     "test": "npm run typecheck && npm run test:unit",
     "check": "npm run typecheck && npm run lint && npm run knip && npm run depcruise && npm run test:unit",
     "vscode:prepublish": "npm run check",
-    "package": "vsce package --out dist/agefreighter-2.4.2.vsix"
+    "package": "vsce package --out dist/agefreighter-2.4.3.vsix"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

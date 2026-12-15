@@ -1,12 +1,20 @@
 # Changelog
 
-## Unreleased
+## 2.4.3
 
-- Upgrade VS Code packaging and Extension Host test tooling to remove vulnerable
-  development dependency paths, and update `qs` to a fixed version. Remove the
-  obsolete `serialize-javascript` override in favor of Mocha's fixed dependency.
-- Audit runtime and development dependencies at all severity levels in CI and
-  release packaging. Development packaging continues to use Node.js 24 in CI.
+- Complete live Azure HorizonDB qualification across P0 (`60/60`), P1 (`60/60`),
+  P2 (`62/62`), and Neo4j-scoped P3 (`4/4` 560M-record lanes) on PostgreSQL
+  17.11 and 18.6 with AGE 1.8.0, and fix Cosmos DB mid-page continuation resume
+  plus PostgreSQL 14 catalog compatibility in the CLI engine.
+- Add static-analysis, CLI/extension contract-sync, property-based, mutation,
+  and TLA+ lifecycle checks, and resolve CodeQL `js/bad-tag-filter` alerts in
+  webview HTML-escaping tests.
+- Upgrade Go to 1.27.5 and update VS Code packaging/test dependencies (`qs`,
+  `fast-xml-parser`, `cross-spawn`), auditing runtime and development
+  dependencies at all severity levels in CI and release workflows.
+- Keep the guided workflow's pinned 2.4.0 Linux runner and private PostgreSQL
+  18 Flexible Server target unchanged; installing 2.4.3 does not upgrade
+  existing runners.
 
 ## 2.4.2
 
