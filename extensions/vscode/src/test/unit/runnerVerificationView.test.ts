@@ -17,10 +17,14 @@ test("counts PASS is explicitly narrower than full qualification", () => {
   assert.match(view.html, /Full property-digest qualification remains a separate check/);
 });
 test("untrusted report and summary are escaped and cannot change the verdict", () => {
-  const payload = '<script>alert(1)</script><h1>PASS</h1>';
+  const payload = "<script>alert(1)</script><SCRIPT>alert(2)</SCRIPT><h1>PASS</h1>";
   const view = migrationVerificationView({outcome: "incomplete", summary: payload}, payload);
-  assert.doesNotMatch(view.html, /<script>|<h1>PASS/);
-  assert.match(view.html, /&lt;script&gt;/);
+  assert.equal(view.html.toLowerCase().includes("<script"), false);
+  assert.equal(view.html.includes("<h1>PASS"), false);
+  assert.match(
+    view.html,
+    /&lt;script&gt;alert\(1\)&lt;\/script&gt;&lt;SCRIPT&gt;alert\(2\)&lt;\/SCRIPT&gt;/
+  );
   assert.match(view.html, /default-src 'none'/);
 });
 test("an unexpected runtime decision defaults to incomplete", () => {
