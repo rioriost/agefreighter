@@ -10,6 +10,9 @@ import (
 	"testing"
 
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
+
+	"github.com/rioriost/agefreighter/internal/version"
 )
 
 func TestJSONLoggingContractOmitsArgumentsAndErrors(t *testing.T) {
@@ -87,6 +90,19 @@ func TestTraceExportUsesSafeCommandAttributes(t *testing.T) {
 	spans := exporter.GetSpans()
 	if len(spans) != 1 || spans[0].Name != "cli.inspect" {
 		t.Fatalf("exported spans = %#v", spans)
+	}
+	if got := spans[0].Resource.SchemaURL(); got != semconv.SchemaURL {
+		t.Fatalf("resource schema URL = %q, want %q", got, semconv.SchemaURL)
+	}
+	resourceAttributes := make(map[string]string)
+	for _, item := range spans[0].Resource.Attributes() {
+		resourceAttributes[string(item.Key)] = item.Value.AsString()
+	}
+	if resourceAttributes["service.name"] != "agefreighter-tools" ||
+		resourceAttributes["service.version"] != version.Current().Version ||
+		resourceAttributes["vcs.ref.head.revision"] != version.Current().Commit ||
+		resourceAttributes["telemetry.sdk.name"] != "opentelemetry" {
+		t.Fatalf("resource attributes = %#v", resourceAttributes)
 	}
 	attributes := make(map[string]string)
 	for _, item := range spans[0].Attributes {
